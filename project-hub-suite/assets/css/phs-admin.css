@@ -1,0 +1,68 @@
+/* Project Hub Suite — WP Admin Status Dashboard Styles */
+
+.phs-admin-wrap .phs-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px;
+  margin: 16px 0 22px;
+}
+
+.phs-kpi {
+  background: #ffffff;
+  border: 1px solid #c3c4c7;
+  border-left: 4px solid #2271b1;
+  border-radius: 6px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+}
+
+.phs-kpi-val {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: #1d2327;
+}
+
+.phs-kpi-lbl {
+  font-size: 0.82rem;
+  color: #50575e;
+  margin-top: 3px;
+}
+
+.phs-admin-bar {
+  margin-top: 6px;
+  height: 10px;
+  background: #e5e7eb;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.phs-admin-bar > div {
+  height: 100%;
+  background: linear-gradient(90deg, #0284c7, #16a34a);
+}
+
+.phs-pill-bug,
+.phs-pill-feat,
+.phs-pill-anon {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.phs-pill-bug {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.phs-pill-feat {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.phs-pill-anon {
+  background: #f3f4f6;
+  color: #4b5563;
+}
