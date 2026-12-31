@@ -297,10 +297,11 @@ class PHS_Renderer {
             <span class="phs-unlock-pill">&#128275; <?php esc_html_e('Download Unlocked', 'project-hub-suite'); ?></span>
           </div>
           <h2><?php esc_html_e('Thank you! Your download is ready.', 'project-hub-suite'); ?></h2>
-          <p class="phs-sub" id="phsUnlockedNote"><?php esc_html_e('Use the download button below to get your files.', 'project-hub-suite'); ?></p>
+          <p class="phs-sub" id="phsUnlockedNote"><?php esc_html_e('Use the download button(s) below to get your files.', 'project-hub-suite'); ?></p>
           <div class="phs-btn-row" id="phsUnlockedDirectWrap" style="display:none; margin-top:8px;">
             <a id="phsUnlockedDirectLink" class="phs-btn phs-btn-primary" href="#" rel="noopener"><?php echo esc_html($paywall['download_label']); ?></a>
           </div>
+          <div id="phsUnlockedManifestGrid" class="phs-grid-3" style="display:none; margin-top:16px;"></div>
         </div>
         <?php
     }
@@ -322,19 +323,155 @@ class PHS_Renderer {
         return $rows;
     }
 
+    /**
+     * Safe, self-contained Markdown-to-HTML converter for README.md and HELP.md.
+     * Escapes all raw HTML first and only allows http/https links.
+     */
+    public static function render_markdown(string $md): string {
+        $md = trim(str_replace(["\r\n", "\r"], "\n", $md));
+        if ($md === '') {
+            return '';
+        }
+
+        $lines    = explode("\n", $md);
+        $out      = [];
+        $in_code  = false;
+        $code_buf = [];
+        $in_ul    = false;
+        $in_ol    = false;
+
+        $close_lists = static function () use (&$out, &$in_ul, &$in_ol): void {
+            if ($in_ul) {
+                $out[] = '</ul>';
+                $in_ul = false;
+            }
+            if ($in_ol) {
+                $out[] = '</ol>';
+                $in_ol = false;
+            }
+        };
+
+        $format_inline = static function (string $text): string {
+            $escaped = esc_html($text);
+            // Protect inline code spans from link/bold/italic replacements
+            $code_slots = [];
+            $escaped    = preg_replace_callback(
+                '/`([^`]+)`/',
+                static function ($m) use (&$code_slots) {
+                    $key              = "\x01PHSCODE" . count($code_slots) . "\x02";
+                    $code_slots[$key] = '<code>' . $m[1] . '</code>';
+                    return $key;
+                },
+                $escaped
+            ) ?? $escaped;
+            // Links [label](https://...)
+            $escaped = preg_replace_callback(
+                '/\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/i',
+                static fn($m) => '<a href="' . esc_url(html_entity_decode($m[2], ENT_QUOTES, 'UTF-8')) . '" target="_blank" rel="noopener">' . $m[1] . '</a>',
+                $escaped
+            ) ?? $escaped;
+            // Bold & italic
+            $escaped = preg_replace('/\*\*([^*]+)\*\*/', '<strong>$1</strong>', $escaped) ?? $escaped;
+            $escaped = preg_replace('/\*([^*]+)\*/', '<em>$1</em>', $escaped) ?? $escaped;
+            // Restore inline code spans
+            if (!empty($code_slots)) {
+                $escaped = strtr($escaped, $code_slots);
+            }
+            return $escaped;
+        };
+
+        foreach ($lines as $line) {
+            if (preg_match('/^```/', trim($line))) {
+                $close_lists();
+                if (!$in_code) {
+                    $in_code  = true;
+                    $code_buf = [];
+                } else {
+                    $out[]   = '<pre class="phs-md-pre"><code>' . esc_html(implode("\n", $code_buf)) . '</code></pre>';
+                    $in_code = false;
+                }
+                continue;
+            }
+            if ($in_code) {
+                $code_buf[] = $line;
+                continue;
+            }
+
+            $trim = trim($line);
+            if ($trim === '') {
+                $close_lists();
+                continue;
+            }
+            if (preg_match('/^(---+|\*\*\*+|___+)$/', $trim)) {
+                $close_lists();
+                $out[] = '<hr class="phs-md-hr" />';
+                continue;
+            }
+            if (preg_match('/^(#{1,6})\s+(.+)$/', $trim, $m)) {
+                $close_lists();
+                $lvl   = min(6, max(2, strlen($m[1]) + 1));
+                $out[] = '<h' . $lvl . '>' . $format_inline($m[2]) . '</h' . $lvl . '>';
+                continue;
+            }
+            if (preg_match('/^>\s?(.*)$/', $trim, $m)) {
+                $close_lists();
+                $out[] = '<blockquote class="phs-md-quote">' . $format_inline($m[1]) . '</blockquote>';
+                continue;
+            }
+            if (preg_match('/^[-*+]\s+(.+)$/', $trim, $m)) {
+                if ($in_ol) {
+                    $out[] = '</ol>';
+                    $in_ol = false;
+                }
+                if (!$in_ul) {
+                    $out[] = '<ul>';
+                    $in_ul = true;
+                }
+                $out[] = '<li>' . $format_inline($m[1]) . '</li>';
+                continue;
+            }
+            if (preg_match('/^\d+\.\s+(.+)$/', $trim, $m)) {
+                if ($in_ul) {
+                    $out[] = '</ul>';
+                    $in_ul = false;
+                }
+                if (!$in_ol) {
+                    $out[] = '<ol>';
+                    $in_ol = true;
+                }
+                $out[] = '<li>' . $format_inline($m[1]) . '</li>';
+                continue;
+            }
+
+            $close_lists();
+            $out[] = '<p>' . $format_inline($trim) . '</p>';
+        }
+
+        if ($in_code) {
+            $out[] = '<pre class="phs-md-pre"><code>' . esc_html(implode("\n", $code_buf)) . '</code></pre>';
+        }
+        $close_lists();
+
+        return wp_kses_post(implode("\n", $out));
+    }
+
     public static function render_portal(int $project_id, string $editor_html = ''): string {
         self::$rendering_portal = true;
 
         $m              = PHS_CPT::get_project_meta($project_id);
         $paywall        = PHS_Paywall::get_public_config($project_id);
+        $paywall_full   = PHS_Paywall::get_config($project_id);
         $opts           = phs_get_settings();
         $currency       = strtoupper(trim((string) ($opts['currency'] ?? 'USD')));
         $paypal_ready   = trim((string) ($opts['client_id'] ?? '')) !== '' && trim((string) ($opts['client_id'] ?? '')) !== 'YOUR_PAYPAL_CLIENT_ID';
         $paypal_env     = (($opts['environment'] ?? 'sandbox') === 'live') ? 'live' : 'sandbox';
         $has_manifest   = $m['manifest_url'] !== '';
+        $has_direct_dl  = $paywall_full['download_url'] !== '';
         $pay_enabled    = !empty($paywall['enabled']);
         $gate_manifest  = $pay_enabled && !empty($paywall['gate_manifest']);
-        $has_downloads  = $has_manifest || $pay_enabled;
+        $has_downloads  = $has_manifest || $has_direct_dl || $pay_enabled;
+        $has_help_md    = trim($m['help_md']) !== '';
+        $has_readme_md  = trim($m['readme_md']) !== '';
         $capabilities   = self::parse_lines($m['capabilities'], 2);
         $screenshots    = self::parse_lines($m['screenshots'], 3);
         $title          = get_the_title($project_id);
@@ -364,7 +501,9 @@ class PHS_Renderer {
               <?php endif; ?>
               <button type="button" class="phs-btn" data-phs-goto="tracker"><?php esc_html_e('Issues & Feature Requests', 'project-hub-suite'); ?></button>
               <button type="button" class="phs-btn phs-btn-accent" data-phs-goto="donate"><?php esc_html_e('Donate & Sponsor', 'project-hub-suite'); ?></button>
-              <?php if ($m['docs_url'] !== ''): ?>
+              <?php if ($has_help_md): ?>
+                <button type="button" class="phs-btn" data-phs-goto="help"><?php esc_html_e('Help & Documentation', 'project-hub-suite'); ?></button>
+              <?php elseif ($m['docs_url'] !== ''): ?>
                 <a class="phs-btn" href="<?php echo esc_url($m['docs_url']); ?>" target="_blank" rel="noopener"><?php esc_html_e('Documentation', 'project-hub-suite'); ?> &nearr;</a>
               <?php endif; ?>
               <?php if ($m['github_url'] !== ''): ?>
@@ -378,6 +517,9 @@ class PHS_Renderer {
             <button type="button" class="phs-tab is-active" data-phs-tab="overview" role="tab"><?php esc_html_e('Overview', 'project-hub-suite'); ?></button>
             <?php if ($has_downloads): ?>
               <button type="button" class="phs-tab" data-phs-tab="downloads" role="tab"><?php esc_html_e('Downloads & Patches', 'project-hub-suite'); ?></button>
+            <?php endif; ?>
+            <?php if ($has_help_md): ?>
+              <button type="button" class="phs-tab" data-phs-tab="help" role="tab"><?php esc_html_e('Help & Docs', 'project-hub-suite'); ?></button>
             <?php endif; ?>
             <button type="button" class="phs-tab" data-phs-tab="tracker" role="tab">
               <?php esc_html_e('Issues & Features', 'project-hub-suite'); ?>
@@ -453,6 +595,13 @@ class PHS_Renderer {
               </div>
             <?php endif; ?>
 
+            <?php if ($has_readme_md): ?>
+              <div class="phs-card phs-markdown-body" style="margin-bottom:20px;">
+                <h2><?php esc_html_e('README', 'project-hub-suite'); ?></h2>
+                <?php echo self::render_markdown($m['readme_md']); ?>
+              </div>
+            <?php endif; ?>
+
             <?php if ($m['license_notice'] !== ''): ?>
               <div class="phs-license-box">
                 <strong><?php esc_html_e('License & Compatibility Notice:', 'project-hub-suite'); ?></strong>
@@ -466,56 +615,38 @@ class PHS_Renderer {
           <div class="phs-pane" data-phs-pane="downloads">
             <?php if ($pay_enabled): ?>
               <?php self::render_paywall_markup($project_id, $paywall, $paypal_ready, $paypal_env); ?>
+            <?php elseif ($has_direct_dl): ?>
+              <div class="phs-card" style="margin-bottom:22px;">
+                <h2><?php esc_html_e('Direct Download', 'project-hub-suite'); ?></h2>
+                <p class="phs-sub"><?php esc_html_e('Download the latest package directly.', 'project-hub-suite'); ?></p>
+                <div class="phs-btn-row">
+                  <a class="phs-btn phs-btn-primary" href="<?php echo esc_url($paywall_full['download_url']); ?>" rel="noopener">
+                    <?php echo esc_html($paywall_full['download_label']); ?>
+                  </a>
+                </div>
+              </div>
             <?php endif; ?>
 
             <?php if ($has_manifest): ?>
             <div id="phsManifestWrap" <?php echo $gate_manifest ? 'style="display:none;"' : ''; ?>>
             <div id="phsDlError" class="phs-banner phs-err"></div>
 
-            <div class="phs-grid-3">
+            <div id="phsPlatformCards" class="phs-grid-3">
               <div class="phs-card">
-                <h2>Windows (64-bit)</h2>
-                <div class="phs-meta">
-                  <div>Version: <strong id="phsWinVer">Loading&hellip;</strong> | Channel: <strong id="phsChannel">stable</strong></div>
-                  <div>Size: <strong id="phsWinSize">&mdash;</strong> | Min Base: <strong id="phsMinBase">&mdash;</strong></div>
-                  <div>Released: <strong id="phsWinDate">&mdash;</strong></div>
-                  <div>SHA-256: <code id="phsWinSha">&mdash;</code></div>
-                </div>
-                <div class="phs-btn-row">
-                  <a id="phsBtnWinInst" class="phs-btn phs-btn-primary phs-disabled" href="#">Download Installer (.exe)</a>
-                  <a id="phsBtnWinZip" class="phs-btn phs-disabled" href="#">Portable (.zip)</a>
-                  <a id="phsBtnWinPatch" class="phs-btn phs-btn-accent phs-disabled" href="#">Latest Patch</a>
-                </div>
+                <h2><?php esc_html_e('Loading Releases…', 'project-hub-suite'); ?></h2>
+                <p class="phs-sub"><?php esc_html_e('Fetching available OS builds and downloads from manifest.json…', 'project-hub-suite'); ?></p>
               </div>
-
-              <div class="phs-card">
-                <h2>Linux (x64)</h2>
-                <p class="phs-sub"><?php esc_html_e('Portable Linux build with cross-platform binary delta patches.', 'project-hub-suite'); ?></p>
-                <div class="phs-btn-row">
-                  <a id="phsBtnLinuxFull" class="phs-btn phs-btn-accent phs-disabled" href="#">Download Linux (.tar.gz)</a>
-                  <a id="phsBtnLinuxPatch" class="phs-btn phs-disabled" href="#">Latest Patch</a>
-                </div>
-              </div>
-
-              <div class="phs-card">
-                <h2>macOS (Universal)</h2>
-                <p class="phs-sub"><?php esc_html_e('Apple Silicon & Intel universal bundle with binary delta patches.', 'project-hub-suite'); ?></p>
-                <div class="phs-btn-row">
-                  <a id="phsBtnMacFull" class="phs-btn phs-btn-accent phs-disabled" href="#">Download macOS (.zip)</a>
-                  <a id="phsBtnMacPatch" class="phs-btn phs-disabled" href="#">Latest Patch</a>
-                </div>
-              </div>
-
-              <?php if ($m['companion_name'] !== '' && $m['companion_url'] !== ''): ?>
-              <div class="phs-card">
-                <h2><?php echo esc_html($m['companion_name']); ?></h2>
-                <p class="phs-sub"><?php esc_html_e('Official companion tool / addon repository.', 'project-hub-suite'); ?></p>
-                <div class="phs-btn-row">
-                  <a class="phs-btn phs-btn-primary" href="<?php echo esc_url($m['companion_url']); ?>" target="_blank" rel="noopener"><?php esc_html_e('Open Companion Releases', 'project-hub-suite'); ?> &nearr;</a>
-                </div>
-              </div>
-              <?php endif; ?>
             </div>
+
+            <?php if ($m['companion_name'] !== '' && $m['companion_url'] !== ''): ?>
+            <div class="phs-card" style="margin-bottom:22px;">
+              <h2><?php echo esc_html($m['companion_name']); ?></h2>
+              <p class="phs-sub"><?php esc_html_e('Official companion tool / addon repository.', 'project-hub-suite'); ?></p>
+              <div class="phs-btn-row">
+                <a class="phs-btn phs-btn-primary" href="<?php echo esc_url($m['companion_url']); ?>" target="_blank" rel="noopener"><?php esc_html_e('Open Companion Releases', 'project-hub-suite'); ?> &nearr;</a>
+              </div>
+            </div>
+            <?php endif; ?>
 
             <div class="phs-grid-2">
               <div class="phs-card">
@@ -556,6 +687,25 @@ class PHS_Renderer {
             </div>
             </div>
             <?php endif; ?>
+          </div>
+          <?php endif; ?>
+
+          <!-- TAB 2B: HELP & DOCUMENTATION -->
+          <?php if ($has_help_md): ?>
+          <div class="phs-pane" data-phs-pane="help">
+            <?php if ($m['docs_url'] !== ''): ?>
+              <div class="phs-card" style="margin-bottom:18px; flex-direction:row; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+                <div>
+                  <h2 style="margin-bottom:2px;"><?php esc_html_e('External Documentation', 'project-hub-suite'); ?></h2>
+                  <p class="phs-sub" style="margin:0;"><?php esc_html_e('View full online documentation and guides.', 'project-hub-suite'); ?></p>
+                </div>
+                <a class="phs-btn phs-btn-accent" href="<?php echo esc_url($m['docs_url']); ?>" target="_blank" rel="noopener"><?php esc_html_e('Open Documentation', 'project-hub-suite'); ?> &nearr;</a>
+              </div>
+            <?php endif; ?>
+            <div class="phs-card phs-markdown-body">
+              <h2><?php esc_html_e('Help & Guide', 'project-hub-suite'); ?></h2>
+              <?php echo self::render_markdown($m['help_md']); ?>
+            </div>
           </div>
           <?php endif; ?>
 

@@ -78,6 +78,8 @@ class PHS_CPT {
             'capabilities'   => (string) get_post_meta($post_id, '_phs_capabilities', true),
             'screenshots'    => (string) get_post_meta($post_id, '_phs_screenshots', true),
             'license_notice' => (string) get_post_meta($post_id, '_phs_license_notice', true),
+            'readme_md'      => (string) get_post_meta($post_id, '_phs_readme_md', true),
+            'help_md'        => (string) get_post_meta($post_id, '_phs_help_md', true),
         ];
     }
 
@@ -172,6 +174,19 @@ class PHS_CPT {
         <div class="phs-meta-field">
           <label for="phs_license_notice"><?php esc_html_e('License & Compatibility Notice (optional amber callout box)', 'project-hub-suite'); ?></label>
           <textarea id="phs_license_notice" name="phs_license_notice" rows="2" placeholder="Free for private and commercial use..."><?php echo esc_textarea($m['license_notice']); ?></textarea>
+        </div>
+
+        <hr class="phs-meta-hr" />
+        <h3><?php esc_html_e('Project README.md & HELP.md (Markdown)', 'project-hub-suite'); ?></h3>
+        <div class="phs-meta-grid">
+          <div class="phs-meta-field">
+            <label for="phs_readme_md"><?php esc_html_e('README.md Content (shown in Overview tab)', 'project-hub-suite'); ?></label>
+            <textarea id="phs_readme_md" name="phs_readme_md" rows="5" placeholder="# Project Name&#10;Paste or upload README.md via the Project Wizard..."><?php echo esc_textarea($m['readme_md']); ?></textarea>
+          </div>
+          <div class="phs-meta-field">
+            <label for="phs_help_md"><?php esc_html_e('HELP.md Content (adds a Help & Docs tab; or use Docs URL above)', 'project-hub-suite'); ?></label>
+            <textarea id="phs_help_md" name="phs_help_md" rows="5" placeholder="# Help &amp; Troubleshooting&#10;Paste or upload HELP.md via the Project Wizard..."><?php echo esc_textarea($m['help_md']); ?></textarea>
+          </div>
         </div>
 
         <p class="description">
@@ -306,6 +321,13 @@ class PHS_CPT {
             return;
         }
 
+        self::save_project_meta_from_array($post_id, $_POST);
+    }
+
+    /**
+     * Sanitize and persist all Project Hub Portal & Paywall meta fields from an unslashed/POST array.
+     */
+    public static function save_project_meta_from_array(int $post_id, array $src): void {
         $text_fields = [
             'phs_badge_text'     => '_phs_badge_text',
             'phs_companion_name' => '_phs_companion_name',
@@ -313,7 +335,7 @@ class PHS_CPT {
             'phs_about_2_title'  => '_phs_about_2_title',
         ];
         foreach ($text_fields as $field => $meta_key) {
-            update_post_meta($post_id, $meta_key, sanitize_text_field(wp_unslash($_POST[$field] ?? '')));
+            update_post_meta($post_id, $meta_key, sanitize_text_field(wp_unslash((string) ($src[$field] ?? ''))));
         }
 
         $url_fields = [
@@ -323,7 +345,7 @@ class PHS_CPT {
             'phs_companion_url' => '_phs_companion_url',
         ];
         foreach ($url_fields as $field => $meta_key) {
-            update_post_meta($post_id, $meta_key, esc_url_raw(wp_unslash($_POST[$field] ?? '')));
+            update_post_meta($post_id, $meta_key, esc_url_raw(wp_unslash((string) ($src[$field] ?? ''))));
         }
 
         $textarea_fields = [
@@ -335,37 +357,50 @@ class PHS_CPT {
             'phs_license_notice' => '_phs_license_notice',
         ];
         foreach ($textarea_fields as $field => $meta_key) {
-            update_post_meta($post_id, $meta_key, sanitize_textarea_field(wp_unslash($_POST[$field] ?? '')));
+            update_post_meta($post_id, $meta_key, sanitize_textarea_field(wp_unslash((string) ($src[$field] ?? ''))));
         }
 
-        $goal = max(0.0, round((float) ($_POST['phs_donation_goal'] ?? 0), 2));
+        // Preserve Markdown code blocks/angle brackets (escaped on output via esc_html + wp_kses_post), capped at 512 KB
+        $md_fields = [
+            'phs_readme_md' => '_phs_readme_md',
+            'phs_help_md'   => '_phs_help_md',
+        ];
+        foreach ($md_fields as $field => $meta_key) {
+            $raw_md = str_replace("\0", '', wp_check_invalid_utf8(wp_unslash((string) ($src[$field] ?? ''))));
+            if (strlen($raw_md) > 524288) {
+                $raw_md = substr($raw_md, 0, 524288);
+            }
+            update_post_meta($post_id, $meta_key, trim($raw_md));
+        }
+
+        $goal = max(0.0, round((float) ($src['phs_donation_goal'] ?? 0), 2));
         update_post_meta($post_id, '_phs_donation_goal', $goal);
 
         // Paywall / Pay Button settings
-        update_post_meta($post_id, '_phs_pay_enabled', !empty($_POST['phs_pay_enabled']) ? 1 : 0);
-        update_post_meta($post_id, '_phs_pay_download_url', esc_url_raw(wp_unslash($_POST['phs_pay_download_url'] ?? '')));
-        update_post_meta($post_id, '_phs_pay_download_label', sanitize_text_field(wp_unslash($_POST['phs_pay_download_label'] ?? '')));
-        update_post_meta($post_id, '_phs_pay_button_label', sanitize_text_field(wp_unslash($_POST['phs_pay_button_label'] ?? '')));
-        update_post_meta($post_id, '_phs_pay_description', sanitize_textarea_field(wp_unslash($_POST['phs_pay_description'] ?? '')));
-        update_post_meta($post_id, '_phs_pay_gate_manifest', !empty($_POST['phs_pay_gate_manifest']) ? 1 : 0);
-        update_post_meta($post_id, '_phs_allow_discounts', !empty($_POST['phs_allow_discounts']) ? 1 : 0);
+        update_post_meta($post_id, '_phs_pay_enabled', !empty($src['phs_pay_enabled']) ? 1 : 0);
+        update_post_meta($post_id, '_phs_pay_download_url', esc_url_raw(wp_unslash((string) ($src['phs_pay_download_url'] ?? ''))));
+        update_post_meta($post_id, '_phs_pay_download_label', sanitize_text_field(wp_unslash((string) ($src['phs_pay_download_label'] ?? ''))));
+        update_post_meta($post_id, '_phs_pay_button_label', sanitize_text_field(wp_unslash((string) ($src['phs_pay_button_label'] ?? ''))));
+        update_post_meta($post_id, '_phs_pay_description', sanitize_textarea_field(wp_unslash((string) ($src['phs_pay_description'] ?? ''))));
+        update_post_meta($post_id, '_phs_pay_gate_manifest', !empty($src['phs_pay_gate_manifest']) ? 1 : 0);
+        update_post_meta($post_id, '_phs_allow_discounts', !empty($src['phs_allow_discounts']) ? 1 : 0);
 
-        $pay_mode = sanitize_text_field(wp_unslash($_POST['phs_pay_mode'] ?? 'fixed'));
+        $pay_mode = sanitize_text_field(wp_unslash((string) ($src['phs_pay_mode'] ?? 'fixed')));
         update_post_meta($post_id, '_phs_pay_mode', in_array($pay_mode, ['fixed', 'pwyw'], true) ? $pay_mode : 'fixed');
 
-        update_post_meta($post_id, '_phs_pay_price', max(0.0, round((float) ($_POST['phs_pay_price'] ?? 0), 2)));
-        update_post_meta($post_id, '_phs_pay_min_price', max(0.0, round((float) ($_POST['phs_pay_min_price'] ?? 0), 2)));
+        update_post_meta($post_id, '_phs_pay_price', max(0.0, round((float) ($src['phs_pay_price'] ?? 0), 2)));
+        update_post_meta($post_id, '_phs_pay_min_price', max(0.0, round((float) ($src['phs_pay_min_price'] ?? 0), 2)));
 
         // Sale settings
-        update_post_meta($post_id, '_phs_sale_enabled', !empty($_POST['phs_sale_enabled']) ? 1 : 0);
-        $raw_sale_price = trim((string) wp_unslash($_POST['phs_sale_price'] ?? ''));
+        update_post_meta($post_id, '_phs_sale_enabled', !empty($src['phs_sale_enabled']) ? 1 : 0);
+        $raw_sale_price = trim((string) wp_unslash((string) ($src['phs_sale_price'] ?? '')));
         if ($raw_sale_price === '') {
             delete_post_meta($post_id, '_phs_sale_price');
         } else {
             update_post_meta($post_id, '_phs_sale_price', max(0.0, round((float) $raw_sale_price, 2)));
         }
-        update_post_meta($post_id, '_phs_sale_label', sanitize_text_field(wp_unslash($_POST['phs_sale_label'] ?? '')));
-        update_post_meta($post_id, '_phs_sale_start', sanitize_text_field(wp_unslash($_POST['phs_sale_start'] ?? '')));
-        update_post_meta($post_id, '_phs_sale_end', sanitize_text_field(wp_unslash($_POST['phs_sale_end'] ?? '')));
+        update_post_meta($post_id, '_phs_sale_label', sanitize_text_field(wp_unslash((string) ($src['phs_sale_label'] ?? ''))));
+        update_post_meta($post_id, '_phs_sale_start', sanitize_text_field(wp_unslash((string) ($src['phs_sale_start'] ?? ''))));
+        update_post_meta($post_id, '_phs_sale_end', sanitize_text_field(wp_unslash((string) ($src['phs_sale_end'] ?? ''))));
     }
 }

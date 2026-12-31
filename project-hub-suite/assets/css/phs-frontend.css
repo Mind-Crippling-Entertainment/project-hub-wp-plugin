@@ -765,3 +765,67 @@
   border-color: rgba(34, 197, 94, 0.55);
   background: linear-gradient(180deg, rgba(34, 197, 94, 0.08) 0%, var(--phs-surface) 100%);
 }
+
+/* Rendered Markdown (README.md & HELP.md) */
+.phs-markdown-body h2,
+.phs-markdown-body h3,
+.phs-markdown-body h4 {
+  color: #f8fbff;
+  margin: 16px 0 8px;
+}
+
+.phs-markdown-body > h2:first-child {
+  margin-top: 0;
+  color: var(--phs-accent);
+}
+
+.phs-markdown-body p {
+  margin: 0 0 10px;
+  color: var(--phs-text);
+}
+
+.phs-markdown-body ul,
+.phs-markdown-body ol {
+  margin: 0 0 12px 22px;
+  color: var(--phs-text);
+}
+
+.phs-markdown-body code {
+  background: var(--phs-code-bg);
+  border: 1px solid var(--phs-border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 0.86em;
+  color: #93c5fd;
+}
+
+.phs-md-pre {
+  background: var(--phs-code-bg);
+  border: 1px solid var(--phs-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 10px 0 14px;
+}
+
+.phs-md-pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #e6eefb;
+}
+
+.phs-md-quote {
+  margin: 10px 0 14px;
+  padding: 8px 14px;
+  border-left: 3px solid var(--phs-accent);
+  background: rgba(56, 189, 248, 0.08);
+  color: var(--phs-muted);
+  border-radius: 0 8px 8px 0;
+}
+
+.phs-md-hr {
+  border: 0;
+  border-top: 1px solid var(--phs-border);
+  margin: 16px 0;
+}

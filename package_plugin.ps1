@@ -1,8 +1,34 @@
 $ErrorActionPreference = "Stop"
 
-$PluginDir = (Resolve-Path (Join-Path $PSScriptRoot "project-hub-suite")).Path
-$DistDir   = Join-Path $PSScriptRoot "dist"
-$ZipPath   = Join-Path $DistDir "project-hub-suite.zip"
+$PluginDir   = (Resolve-Path (Join-Path $PSScriptRoot "project-hub-suite")).Path
+$VersionFile = Join-Path $PluginDir "version.txt"
+$DistDir     = Join-Path $PSScriptRoot "dist"
+$ZipPath     = Join-Path $DistDir "project-hub-suite.zip"
+
+if (-not (Test-Path -LiteralPath $VersionFile)) {
+    throw "Missing version.txt at $VersionFile"
+}
+$Version = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    throw "version.txt is empty."
+}
+
+# Sync version from version.txt into WP plugin header and readme.txt
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$MainPhp   = Join-Path $PluginDir "project-hub-suite.php"
+$ReadmeTxt = Join-Path $PluginDir "readme.txt"
+
+if (Test-Path -LiteralPath $MainPhp) {
+    $phpText = [System.IO.File]::ReadAllText($MainPhp, $Utf8NoBom)
+    $phpText = [regex]::Replace($phpText, '(?m)^(\s*\*\s*Version:\s*).*$', "`${1}$Version")
+    [System.IO.File]::WriteAllText($MainPhp, $phpText, $Utf8NoBom)
+}
+
+if (Test-Path -LiteralPath $ReadmeTxt) {
+    $readmeText = [System.IO.File]::ReadAllText($ReadmeTxt, $Utf8NoBom)
+    $readmeText = [regex]::Replace($readmeText, '(?m)^(Stable tag:\s*).*$', "`${1}$Version")
+    [System.IO.File]::WriteAllText($ReadmeTxt, $readmeText, $Utf8NoBom)
+}
 
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 if (Test-Path -LiteralPath $ZipPath) {
@@ -29,4 +55,4 @@ try {
     $zip.Dispose()
 }
 
-Write-Host "[OK] Packaged WordPress plugin (POSIX paths): $ZipPath" -ForegroundColor Green
+Write-Host "[OK] Packaged WordPress plugin v$Version (POSIX paths): $ZipPath" -ForegroundColor Green

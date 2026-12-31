@@ -117,11 +117,158 @@
     });
   }
 
-  async function loadManifest(overrideUrl) {
+  function platformTitle(key, platObj) {
+    if (platObj && (platObj.name || platObj.label || platObj.display_name)) {
+      return String(platObj.name || platObj.label || platObj.display_name);
+    }
+    const map = {
+      win64: "Windows (64-bit)",
+      win32: "Windows (32-bit)",
+      win_arm64: "Windows (ARM64)",
+      windows: "Windows",
+      linux64: "Linux (x64)",
+      linux_x64: "Linux (x64)",
+      linux_arm64: "Linux (ARM64)",
+      linux: "Linux",
+      macos: "macOS (Universal)",
+      macos_arm64: "macOS (Apple Silicon)",
+      macos_x64: "macOS (Intel)",
+      macos_intel: "macOS (Intel)",
+      darwin: "macOS",
+      android: "Android",
+      ios: "iOS",
+      steamos: "SteamOS / Steam Deck",
+      web: "Web Build",
+    };
+    const k = String(key || "").toLowerCase();
+    if (map[k]) return map[k];
+    return String(key || "Download")
+      .replace(/[_-]+/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  function fileExtHint(url) {
+    const clean = String(url || "").split("?")[0];
+    if (/\.tar\.gz$/i.test(clean)) return ".tar.gz";
+    const m = clean.match(/(\.[a-z0-9]{2,6})$/i);
+    return m ? m[1] : "";
+  }
+
+  function collectPlatformButtons(manifestUrl, platObj, fallbackLabel) {
+    const btns = [];
+    const seen = new Set();
+    const pushBtn = (rel, label, sizeBytes, variant) => {
+      const href = resolveAsset(manifestUrl, rel);
+      if (!href || seen.has(href)) return;
+      seen.add(href);
+      const sizeTxt = sizeBytes ? " (" + fmtBytes(sizeBytes) + ")" : "";
+      btns.push({ href, label: label + sizeTxt, variant: variant || "" });
+    };
+
+    if (!platObj || typeof platObj !== "object") return btns;
+
+    if (platObj.installer_download_url) {
+      const ext = fileExtHint(platObj.installer_download_url);
+      pushBtn(
+        platObj.installer_download_url,
+        platObj.installer_label || ("Download Installer" + (ext ? " (" + ext + ")" : "")),
+        platObj.installer_size_bytes,
+        "phs-btn-primary"
+      );
+    }
+    if (platObj.full_download_url) {
+      const ext = fileExtHint(platObj.full_download_url);
+      const defaultLbl = platObj.installer_download_url
+        ? ("Portable" + (ext ? " (" + ext + ")" : ""))
+        : ((fallbackLabel || "Download") + (ext ? " (" + ext + ")" : ""));
+      pushBtn(
+        platObj.full_download_url,
+        platObj.full_label || defaultLbl,
+        platObj.full_size_bytes,
+        platObj.installer_download_url ? "" : "phs-btn-primary"
+      );
+    }
+    if (platObj.portable_download_url) {
+      const ext = fileExtHint(platObj.portable_download_url);
+      pushBtn(
+        platObj.portable_download_url,
+        platObj.portable_label || ("Portable" + (ext ? " (" + ext + ")" : "")),
+        platObj.portable_size_bytes,
+        ""
+      );
+    }
+    if (platObj.download_url || platObj.url) {
+      const u = platObj.download_url || platObj.url;
+      const ext = fileExtHint(u);
+      pushBtn(
+        u,
+        platObj.download_label || ((fallbackLabel || "Download") + (ext ? " (" + ext + ")" : "")),
+        platObj.size_bytes,
+        btns.length === 0 ? "phs-btn-primary" : ""
+      );
+    }
+
+    const extraList = Array.isArray(platObj.downloads)
+      ? platObj.downloads
+      : (Array.isArray(platObj.files) ? platObj.files : (Array.isArray(platObj.builds) ? platObj.builds : []));
+    extraList.forEach((item, idx) => {
+      if (!item || typeof item !== "object") return;
+      const u = item.url || item.download_url || item.file || "";
+      if (!u) return;
+      const ext = fileExtHint(u);
+      const lbl = item.label || item.name || item.title || ("Download" + (ext ? " (" + ext + ")" : ""));
+      pushBtn(u, lbl, item.size_bytes || item.size, btns.length === 0 && idx === 0 ? "phs-btn-primary" : "");
+    });
+
+    const patches = Array.isArray(platObj.xdelta_patches)
+      ? platObj.xdelta_patches
+      : (Array.isArray(platObj.patches) ? platObj.patches : []);
+    if (patches[0]) {
+      const xp = patches[0];
+      const lbl = xp.from_version && xp.to_version
+        ? ("Patch v" + xp.from_version + "→" + xp.to_version)
+        : "Latest xdelta3 Patch";
+      pushBtn(xp.url || xp.file, lbl, xp.size_bytes, "phs-btn-accent");
+    }
+
+    return btns;
+  }
+
+  function renderPlatformCardHtml(card) {
+    const metaLines = [];
+    if (card.version || card.channel) {
+      metaLines.push(`<div>Version: <strong>${esc(card.version || "Latest")}</strong>${card.channel ? ` | Channel: <strong>${esc(card.channel)}</strong>` : ""}</div>`);
+    }
+    if (card.size || card.minBase) {
+      metaLines.push(`<div>${card.size ? `Size: <strong>${esc(fmtBytes(card.size))}</strong>` : ""}${card.size && card.minBase ? " | " : ""}${card.minBase ? `Min Base: <strong>${esc(card.minBase)}</strong>` : ""}</div>`);
+    }
+    if (card.releasedAt) {
+      metaLines.push(`<div>Released: <strong>${esc(card.releasedAt)}</strong></div>`);
+    }
+    if (card.sha) {
+      metaLines.push(`<div>SHA-256: <code>${esc(card.sha.slice(0, 16))}…</code></div>`);
+    }
+
+    const btnsHtml = card.buttons.length
+      ? card.buttons.map((b) => `<a class="phs-btn ${esc(b.variant)}" href="${esc(b.href)}" rel="noopener">${esc(b.label)}</a>`).join("")
+      : '<span class="phs-sub" style="margin:0;">No files published for this platform yet.</span>';
+
+    return `
+      <div class="phs-card">
+        <h2>${esc(card.title)}</h2>
+        ${card.description ? `<p class="phs-sub">${esc(card.description)}</p>` : ""}
+        ${metaLines.length ? `<div class="phs-meta">${metaLines.join("")}</div>` : ""}
+        <div class="phs-btn-row">${btnsHtml}</div>
+      </div>
+    `;
+  }
+
+  async function loadManifest(overrideUrl, targetContainerId) {
     const targetUrl = overrideUrl || MANIFEST_URL;
     if (!targetUrl) return;
     try {
-      const res = await fetch(targetUrl + "?t=" + Date.now(), { cache: "no-store" });
+      const sep = targetUrl.includes("?") ? "&" : "?";
+      const res = await fetch(targetUrl + sep + "t=" + Date.now(), { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       const m = await res.json();
       const ver = m.latest_version ? "v" + m.latest_version : "Latest";
@@ -133,51 +280,94 @@
           : "Latest Release: " + ver;
       }
 
-      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-      setTxt("phsWinVer", ver);
-      setTxt("phsChannel", m.channel || "stable");
-      setTxt("phsMinBase", m.min_base_version ? "v" + m.min_base_version : "Any");
-      const hasInst = Boolean(m.installer_download_url);
-      setTxt("phsWinSize", fmtBytes(hasInst ? m.installer_size_bytes : m.full_size_bytes));
-      setTxt("phsWinDate", m.released_at ? new Date(m.released_at).toLocaleDateString() : "—");
-      const sha = hasInst ? m.installer_sha256 : m.full_sha256;
-      setTxt("phsWinSha", sha ? sha.slice(0, 16) + "…" : "—");
-      setTxt("phsReleaseNotes", m.release_notes || "No release notes provided.");
+      const notesEl = document.getElementById("phsReleaseNotes");
+      if (notesEl) notesEl.textContent = m.release_notes || "No release notes provided.";
 
-      const setLink = (id, rel, label) => {
-        const el = document.getElementById(id);
-        if (!el || !rel) return;
-        const href = resolveAsset(targetUrl, rel);
-        if (!href) return;
-        el.href = href;
-        if (label) el.textContent = label;
-        el.classList.remove("phs-disabled");
-      };
+      const channel = m.channel || "stable";
+      const minBase = m.min_base_version ? "v" + m.min_base_version : "";
+      const releasedAt = m.released_at ? new Date(m.released_at).toLocaleDateString() : "";
 
-      if (hasInst) setLink("phsBtnWinInst", m.installer_download_url, "Download Installer (" + fmtBytes(m.installer_size_bytes) + ")");
-      if (m.full_download_url) setLink("phsBtnWinZip", m.full_download_url, "Portable .zip (" + fmtBytes(m.full_size_bytes) + ")");
+      const cards = [];
+      const patchRows = [];
+      const plats = m.platforms && typeof m.platforms === "object" && !Array.isArray(m.platforms) ? m.platforms : null;
 
-      const plats = m.platforms && typeof m.platforms === "object" ? m.platforms : {};
-      const winP = plats.win64 || {};
-      const linP = plats.linux64 || {};
-      const macP = plats.macos || {};
+      if (plats && Object.keys(plats).length > 0) {
+        for (const [key, platObj] of Object.entries(plats)) {
+          if (!platObj || typeof platObj !== "object") continue;
+          const title = platformTitle(key, platObj);
+          const buttons = collectPlatformButtons(targetUrl, platObj, "Download " + title);
+          const pVer = platObj.latest_version ? "v" + platObj.latest_version : ver;
+          const pSize = platObj.installer_size_bytes || platObj.full_size_bytes || platObj.size_bytes || 0;
+          const pSha = platObj.installer_sha256 || platObj.full_sha256 || platObj.sha256 || "";
 
-      if (linP.full_download_url) setLink("phsBtnLinuxFull", linP.full_download_url, "Download Linux (" + fmtBytes(linP.full_size_bytes) + ")");
-      if (macP.full_download_url) setLink("phsBtnMacFull", macP.full_download_url, "Download macOS (" + fmtBytes(macP.full_size_bytes) + ")");
+          cards.push({
+            title,
+            description: platObj.description || "",
+            version: pVer,
+            channel,
+            size: pSize,
+            minBase,
+            releasedAt: platObj.released_at ? new Date(platObj.released_at).toLocaleDateString() : releasedAt,
+            sha: pSha,
+            buttons,
+          });
 
-      const winX = Array.isArray(winP.xdelta_patches) ? winP.xdelta_patches : [];
-      const linX = Array.isArray(linP.xdelta_patches) ? linP.xdelta_patches : [];
-      const macX = Array.isArray(macP.xdelta_patches) ? macP.xdelta_patches : [];
-      if (winX[0]) setLink("phsBtnWinPatch", winX[0].url || winX[0].file, "Patch v" + winX[0].from_version + "→" + winX[0].to_version);
-      if (linX[0]) setLink("phsBtnLinuxPatch", linX[0].url || linX[0].file, "xdelta3 Patch (" + fmtBytes(linX[0].size_bytes) + ")");
-      if (macX[0]) setLink("phsBtnMacPatch", macX[0].url || macX[0].file, "xdelta3 Patch (" + fmtBytes(macX[0].size_bytes) + ")");
+          const pList = Array.isArray(platObj.xdelta_patches)
+            ? platObj.xdelta_patches
+            : (Array.isArray(platObj.patches) ? platObj.patches : []);
+          for (const xp of pList) {
+            patchRows.push({
+              ver: "v" + (xp.from_version || "?") + " → v" + (xp.to_version || "?"),
+              kind: "XDELTA3 (" + key.toUpperCase() + ")",
+              size: xp.size_bytes,
+              notes: xp.notes || m.release_notes || "—",
+              sha: xp.sha256 || "",
+              dl: resolveAsset(targetUrl, xp.url || xp.file || ""),
+            });
+          }
+        }
+      } else if (Array.isArray(m.downloads) || Array.isArray(m.builds) || Array.isArray(m.files)) {
+        const list = m.downloads || m.builds || m.files;
+        list.forEach((item, idx) => {
+          if (!item || typeof item !== "object") return;
+          const title = platformTitle(item.platform || item.os || ("Build " + (idx + 1)), item);
+          const buttons = collectPlatformButtons(targetUrl, item, "Download " + title);
+          cards.push({
+            title,
+            description: item.description || "",
+            version: item.version ? "v" + item.version : ver,
+            channel,
+            size: item.size_bytes || item.size || 0,
+            minBase,
+            releasedAt,
+            sha: item.sha256 || "",
+            buttons,
+          });
+        });
+      }
 
-      const rows = [];
-      for (const [pn, list] of [["WIN64", winX], ["LINUX64", linX], ["MACOS", macX]]) {
-        for (const xp of list) {
-          rows.push({
+      // Fallback to top-level schema v1 fields if no platform cards were found
+      if (!cards.length && (m.installer_download_url || m.full_download_url || m.download_url)) {
+        const buttons = collectPlatformButtons(targetUrl, m, "Download");
+        cards.push({
+          title: m.product || "Latest Release",
+          description: "",
+          version: ver,
+          channel,
+          size: m.installer_size_bytes || m.full_size_bytes || m.size_bytes || 0,
+          minBase,
+          releasedAt,
+          sha: m.installer_sha256 || m.full_sha256 || m.sha256 || "",
+          buttons,
+        });
+      }
+
+      // Include any top-level patches array
+      if (Array.isArray(m.patches)) {
+        for (const xp of m.patches) {
+          patchRows.push({
             ver: "v" + (xp.from_version || "?") + " → v" + (xp.to_version || "?"),
-            kind: "XDELTA3 (" + pn + ")",
+            kind: (xp.type || "PATCH").toUpperCase(),
             size: xp.size_bytes,
             notes: xp.notes || m.release_notes || "—",
             sha: xp.sha256 || "",
@@ -185,12 +375,22 @@
           });
         }
       }
+
+      const cardsEl = document.getElementById(targetContainerId || "phsPlatformCards");
+      if (cardsEl) {
+        if (!cards.length) {
+          cardsEl.innerHTML = '<div class="phs-card"><h2>No Downloads Found</h2><p class="phs-sub">The manifest loaded, but did not list any downloadable builds.</p></div>';
+        } else {
+          cardsEl.innerHTML = cards.map(renderPlatformCardHtml).join("");
+        }
+      }
+
       const tbody = document.getElementById("phsPatchTbody");
       if (tbody) {
-        if (!rows.length) {
+        if (!patchRows.length) {
           tbody.innerHTML = '<tr><td colspan="5" style="color:var(--phs-muted);">No delta patches published yet.</td></tr>';
         } else {
-          tbody.innerHTML = rows.map((r) => `
+          tbody.innerHTML = patchRows.map((r) => `
             <tr>
               <td><strong>${esc(r.ver)}</strong></td>
               <td><code>${esc(r.kind)}</code></td>
@@ -566,11 +766,16 @@
       const mWrap = document.getElementById("phsManifestWrap");
       const mInput = document.getElementById("phsManifestInput");
       const mRaw = document.getElementById("phsManifestRawLink");
+      const compactGrid = document.getElementById("phsUnlockedManifestGrid");
       if (mWrap) {
         mWrap.style.display = "block";
         if (mInput) mInput.value = safeManUrl;
         if (mRaw) mRaw.href = safeManUrl;
-        loadManifest(safeManUrl);
+        loadManifest(safeManUrl, "phsPlatformCards");
+      } else if (compactGrid) {
+        compactGrid.style.display = "grid";
+        compactGrid.innerHTML = '<div class="phs-card"><h2>Loading Releases…</h2><p class="phs-sub">Fetching available OS builds…</p></div>';
+        loadManifest(safeManUrl, "phsUnlockedManifestGrid");
       } else if (!safeDlUrl && directLink && directWrap) {
         directLink.href = safeProjUrl || safeManUrl;
         directLink.textContent = safeProjUrl ? "Open Unlocked Downloads →" : "Open Release Manifest →";
@@ -736,7 +941,7 @@
     if (!savedToken) return;
     try {
       const url = REST_BASE + "paywall/access?project_id=" + PROJECT_ID + "&token=" + encodeURIComponent(savedToken) + "&t=" + Date.now();
-      const res = await fetch(url, { cache: "no-store" });
+      const res = await fetch(url, { cache: "no-store", headers: { "X-WP-Nonce": cfg.nonce || "" } });
       if (res.ok) {
         const json = await res.json();
         if (json.ok && json.unlocked) {
@@ -757,7 +962,10 @@
     if (!PROJECT_ID) return;
     if (!document.getElementById("phsTrackerList") && !document.getElementById("phsContribChart")) return;
     try {
-      const res = await fetch(REST_BASE + "summary?project_id=" + PROJECT_ID + "&t=" + Date.now(), { cache: "no-store" });
+      const res = await fetch(REST_BASE + "summary?project_id=" + PROJECT_ID + "&t=" + Date.now(), {
+        cache: "no-store",
+        headers: { "X-WP-Nonce": cfg.nonce || "" },
+      });
       if (res.ok) {
         const json = await res.json();
         if (json.ok) renderSummary(json);

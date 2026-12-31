@@ -93,10 +93,15 @@ class PHS_Rest_Api {
     }
 
     private static function is_valid_project(int $project_id): bool {
-        return $project_id > 0
-            && get_post_type($project_id) === PHS_CPT
-            && get_post_status($project_id) === 'publish'
-            && !post_password_required($project_id);
+        if ($project_id <= 0 || get_post_type($project_id) !== PHS_CPT) {
+            return false;
+        }
+        $status = get_post_status($project_id);
+        if ($status === 'publish') {
+            return !post_password_required($project_id);
+        }
+        // Allow logged-in admins/editors previewing their own draft or private projects
+        return current_user_can('read_post', $project_id);
     }
 
     private static function check_rate_limit(string $bucket, int $max_hits, int $window_seconds): bool {
