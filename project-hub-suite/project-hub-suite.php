@@ -3,7 +3,7 @@
  * Plugin Name:       Project Hub Suite
  * Plugin URI:        https://mce.llc
  * Description:       Create rich, dark-workstation Project Portals with structured Overview, live Update Manifest Downloads & xdelta3 Patches, per-project Bug/Issue Tracker & Feature Requests, PayPal Orders v2 Donations (General, Bug Fix Bounties, Feature Sponsorships, Anonymous or Named), per-project Funding Goals, and a full Admin Donations & Goals Status Dashboard.
- * Version:           1.3.1
+ * Version:           1.4.0
  * Requires at least: 7.2
  * Requires PHP:      8.1
  * Author:            Mind Crippling Entertainment LLC

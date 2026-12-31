@@ -712,18 +712,15 @@ class PHS_Database {
         $now   = current_time('mysql', true);
         $token = bin2hex(random_bytes(32));
 
-        $cfg          = phs_get_settings();
-        $expiry_hours = max(0, (int) ($cfg['unlock_expiry_hours'] ?? 72));
-        $expires_at   = $expiry_hours > 0
-            ? gmdate('Y-m-d H:i:s', time() + ($expiry_hours * HOUR_IN_SECONDS))
-            : null;
+        $project_id = (int) $row['project_id'];
+        $expires_at = PHS_Paywall::compute_unlock_expires_at($project_id);
 
         $discount_id = !empty($row['discount_code_id']) && (int) $row['discount_code_id'] > 0
             ? (int) $row['discount_code_id']
             : null;
 
         $ok = $wpdb->insert($t_unl, [
-            'project_id'        => (int) $row['project_id'],
+            'project_id'        => $project_id,
             'unlock_token'      => $token,
             'paypal_order_id'   => (string) ($row['paypal_order_id'] ?? ''),
             'paypal_capture_id' => (string) ($row['paypal_capture_id'] ?? ''),

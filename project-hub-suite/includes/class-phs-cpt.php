@@ -297,6 +297,37 @@ class PHS_CPT {
           </div>
         </div>
 
+        <hr class="phs-meta-hr" />
+        <h3><?php esc_html_e('Download Access Duration (Per-Project)', 'project-hub-suite'); ?></h3>
+        <div class="phs-meta-grid">
+          <div class="phs-meta-field">
+            <label for="phs_unlock_duration_mode"><?php esc_html_e('Access Duration Mode', 'project-hub-suite'); ?></label>
+            <select id="phs_unlock_duration_mode" name="phs_unlock_duration_mode" style="width:100%;">
+              <option value="global" <?php selected($cfg['unlock_duration_mode'], 'global'); ?>><?php esc_html_e('Use Global Default (PayPal & Pay Button Settings)', 'project-hub-suite'); ?></option>
+              <option value="forever" <?php selected($cfg['unlock_duration_mode'], 'forever'); ?>><?php esc_html_e('Lifetime / Own Forever (Never Expires)', 'project-hub-suite'); ?></option>
+              <option value="relative" <?php selected($cfg['unlock_duration_mode'], 'relative'); ?>><?php esc_html_e('Custom Duration After Unlock (Hours / Days / Weeks / Months / Years)', 'project-hub-suite'); ?></option>
+              <option value="fixed_date" <?php selected($cfg['unlock_duration_mode'], 'fixed_date'); ?>><?php esc_html_e('Fixed Expiration Date (Limited-Time Project)', 'project-hub-suite'); ?></option>
+            </select>
+          </div>
+          <div class="phs-meta-field">
+            <label for="phs_unlock_duration_value"><?php esc_html_e('Custom Duration Length & Unit', 'project-hub-suite'); ?></label>
+            <div style="display:flex; gap:8px;">
+              <input id="phs_unlock_duration_value" name="phs_unlock_duration_value" type="number" step="1" min="1" value="<?php echo (int) $cfg['unlock_duration_value']; ?>" style="width:100px;" />
+              <select id="phs_unlock_duration_unit" name="phs_unlock_duration_unit" style="flex:1;">
+                <option value="hours" <?php selected($cfg['unlock_duration_unit'], 'hours'); ?>><?php esc_html_e('Hours', 'project-hub-suite'); ?></option>
+                <option value="days" <?php selected($cfg['unlock_duration_unit'], 'days'); ?>><?php esc_html_e('Days', 'project-hub-suite'); ?></option>
+                <option value="weeks" <?php selected($cfg['unlock_duration_unit'], 'weeks'); ?>><?php esc_html_e('Weeks', 'project-hub-suite'); ?></option>
+                <option value="months" <?php selected($cfg['unlock_duration_unit'], 'months'); ?>><?php esc_html_e('Months', 'project-hub-suite'); ?></option>
+                <option value="years" <?php selected($cfg['unlock_duration_unit'], 'years'); ?>><?php esc_html_e('Years', 'project-hub-suite'); ?></option>
+              </select>
+            </div>
+          </div>
+          <div class="phs-meta-field">
+            <label for="phs_unlock_expires_at"><?php esc_html_e('Fixed Expiration Date/Time (Limited-Time Project)', 'project-hub-suite'); ?></label>
+            <input id="phs_unlock_expires_at" name="phs_unlock_expires_at" type="datetime-local" value="<?php echo esc_attr($cfg['unlock_expires_at']); ?>" style="width:100%;" />
+          </div>
+        </div>
+
         <p class="description">
           <?php
           printf(
@@ -402,5 +433,28 @@ class PHS_CPT {
         update_post_meta($post_id, '_phs_sale_label', sanitize_text_field(wp_unslash((string) ($src['phs_sale_label'] ?? ''))));
         update_post_meta($post_id, '_phs_sale_start', sanitize_text_field(wp_unslash((string) ($src['phs_sale_start'] ?? ''))));
         update_post_meta($post_id, '_phs_sale_end', sanitize_text_field(wp_unslash((string) ($src['phs_sale_end'] ?? ''))));
+
+        // Per-project download access duration
+        $dur_mode = sanitize_text_field(wp_unslash((string) ($src['phs_unlock_duration_mode'] ?? 'global')));
+        if (!in_array($dur_mode, ['global', 'forever', 'relative', 'fixed_date'], true)) {
+            $dur_mode = 'global';
+        }
+        update_post_meta($post_id, '_phs_unlock_duration_mode', $dur_mode);
+
+        $dur_unit = sanitize_text_field(wp_unslash((string) ($src['phs_unlock_duration_unit'] ?? 'hours')));
+        if (!in_array($dur_unit, ['hours', 'days', 'weeks', 'months', 'years'], true)) {
+            $dur_unit = 'hours';
+        }
+        $dur_max_map = [
+            'hours'  => 876000,
+            'days'   => 36500,
+            'weeks'  => 5200,
+            'months' => 1200,
+            'years'  => 100,
+        ];
+        $dur_val = min($dur_max_map[$dur_unit], max(1, (int) ($src['phs_unlock_duration_value'] ?? 72)));
+        update_post_meta($post_id, '_phs_unlock_duration_value', $dur_val);
+        update_post_meta($post_id, '_phs_unlock_duration_unit', $dur_unit);
+        update_post_meta($post_id, '_phs_unlock_expires_at', sanitize_text_field(wp_unslash((string) ($src['phs_unlock_expires_at'] ?? ''))));
     }
 }

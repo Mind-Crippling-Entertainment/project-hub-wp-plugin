@@ -165,6 +165,9 @@
   const minPriceWrap = document.getElementById("phsWizMinPriceWrap");
   const saleToggle = document.getElementById("phsWizSaleEnabled");
   const saleFields = document.getElementById("phsWizSaleFields");
+  const durModeSel = document.getElementById("phsWizDurMode");
+  const durRelWrap = document.getElementById("phsWizDurRelativeWrap");
+  const durFixWrap = document.getElementById("phsWizDurFixedWrap");
 
   function syncPaywallVisibility() {
     if (payToggle && payFields) {
@@ -182,10 +185,16 @@
     if (saleToggle && saleFields) {
       saleFields.style.display = saleToggle.checked ? "grid" : "none";
     }
+    if (durModeSel) {
+      const dm = durModeSel.value;
+      if (durRelWrap) durRelWrap.style.display = dm === "relative" ? "block" : "none";
+      if (durFixWrap) durFixWrap.style.display = dm === "fixed_date" ? "block" : "none";
+    }
   }
 
   if (payToggle) payToggle.addEventListener("change", syncPaywallVisibility);
   if (saleToggle) saleToggle.addEventListener("change", syncPaywallVisibility);
+  if (durModeSel) durModeSel.addEventListener("change", syncPaywallVisibility);
   form.querySelectorAll('input[name="phs_pay_mode"]').forEach((r) => {
     r.addEventListener("change", syncPaywallVisibility);
   });
@@ -339,7 +348,18 @@
       const modeText = payMode === "pwyw"
         ? `Pay What You Want (Suggested ${payPrice.toFixed(2)} ${CURRENCY}, Min ${payMin.toFixed(2)} ${CURRENCY})`
         : `Set Price (${payPrice.toFixed(2)} ${CURRENCY})`;
-      paySummary = modeText + (saleOn && salePrice !== "" ? ` • Sale: ${Number(salePrice).toFixed(2)} ${CURRENCY}` : "");
+      const dm = durModeSel ? durModeSel.value : "global";
+      let durText = "Global Default";
+      if (dm === "forever") durText = "Lifetime (Own Forever)";
+      else if (dm === "relative") {
+        const dv = Number(document.getElementById("phsWizDurVal")?.value || 72);
+        const du = document.getElementById("phsWizDurUnit")?.value || "hours";
+        durText = `${dv} ${du}`;
+      } else if (dm === "fixed_date") {
+        const df = (document.getElementById("phsWizDurFixed")?.value || "").trim();
+        durText = df ? `Until ${df}` : "Fixed Date (not set)";
+      }
+      paySummary = modeText + (saleOn && salePrice !== "" ? ` • Sale: ${Number(salePrice).toFixed(2)} ${CURRENCY}` : "") + ` • Access: ${durText}`;
     }
 
     box.innerHTML = `
@@ -483,6 +503,10 @@
         ["phs_sale_label", "phs_sale_label"],
         ["phs_sale_start", "phs_sale_start"],
         ["phs_sale_end", "phs_sale_end"],
+        ["phs_unlock_duration_mode", "phs_unlock_duration_mode"],
+        ["phs_unlock_duration_value", "phs_unlock_duration_value"],
+        ["phs_unlock_duration_unit", "phs_unlock_duration_unit"],
+        ["phs_unlock_expires_at", "phs_unlock_expires_at"],
       ];
 
       pairs.forEach(([wizName, metaId]) => {

@@ -174,8 +174,12 @@ class PHS_Wizard {
             'description'     => '',
             'download_url'    => '',
             'download_label'  => '',
-            'gate_manifest'   => true,
-            'allow_discounts' => true,
+            'gate_manifest'         => true,
+            'allow_discounts'       => true,
+            'unlock_duration_mode'  => 'global',
+            'unlock_duration_value' => 72,
+            'unlock_duration_unit'  => 'hours',
+            'unlock_expires_at'     => '',
         ];
 
         $raw_btn_label  = $is_edit ? (string) get_post_meta($pid, '_phs_pay_button_label', true) : '';
@@ -473,6 +477,40 @@ class PHS_Wizard {
                       <div class="phs-wiz-field">
                         <label for="phsWizSaleEnd"><?php esc_html_e('Sale Ends (optional)', 'project-hub-suite'); ?></label>
                         <input id="phsWizSaleEnd" name="phs_sale_end" type="datetime-local" value="<?php echo esc_attr($pw['sale_end']); ?>" />
+                      </div>
+                    </div>
+
+                    <div class="phs-wiz-subcard" style="margin-top:14px;">
+                      <h3><?php esc_html_e('Download Access Duration', 'project-hub-suite'); ?></h3>
+                      <div class="phs-wiz-grid-2">
+                        <div class="phs-wiz-field" style="margin-bottom:0;">
+                          <label for="phsWizDurMode"><?php esc_html_e('How long does the buyer keep download access?', 'project-hub-suite'); ?></label>
+                          <select id="phsWizDurMode" name="phs_unlock_duration_mode" style="width:100%;">
+                            <option value="global" <?php selected($pw['unlock_duration_mode'], 'global'); ?>><?php esc_html_e('Use Global Default', 'project-hub-suite'); ?></option>
+                            <option value="forever" <?php selected($pw['unlock_duration_mode'], 'forever'); ?>><?php esc_html_e('Lifetime / Own Forever (Never Expires)', 'project-hub-suite'); ?></option>
+                            <option value="relative" <?php selected($pw['unlock_duration_mode'], 'relative'); ?>><?php esc_html_e('Custom Duration (Hours / Days / Weeks / Months / Years)', 'project-hub-suite'); ?></option>
+                            <option value="fixed_date" <?php selected($pw['unlock_duration_mode'], 'fixed_date'); ?>><?php esc_html_e('Fixed Expiration Date (Limited-Time Project)', 'project-hub-suite'); ?></option>
+                          </select>
+                        </div>
+
+                        <div class="phs-wiz-field" id="phsWizDurRelativeWrap" style="margin-bottom:0; <?php echo $pw['unlock_duration_mode'] === 'relative' ? '' : 'display:none;'; ?>">
+                          <label for="phsWizDurVal"><?php esc_html_e('Duration Length', 'project-hub-suite'); ?></label>
+                          <div style="display:flex; gap:8px;">
+                            <input id="phsWizDurVal" name="phs_unlock_duration_value" type="number" step="1" min="1" value="<?php echo (int) $pw['unlock_duration_value']; ?>" style="width:90px;" />
+                            <select id="phsWizDurUnit" name="phs_unlock_duration_unit" style="flex:1;">
+                              <option value="hours" <?php selected($pw['unlock_duration_unit'], 'hours'); ?>><?php esc_html_e('Hours', 'project-hub-suite'); ?></option>
+                              <option value="days" <?php selected($pw['unlock_duration_unit'], 'days'); ?>><?php esc_html_e('Days', 'project-hub-suite'); ?></option>
+                              <option value="weeks" <?php selected($pw['unlock_duration_unit'], 'weeks'); ?>><?php esc_html_e('Weeks', 'project-hub-suite'); ?></option>
+                              <option value="months" <?php selected($pw['unlock_duration_unit'], 'months'); ?>><?php esc_html_e('Months', 'project-hub-suite'); ?></option>
+                              <option value="years" <?php selected($pw['unlock_duration_unit'], 'years'); ?>><?php esc_html_e('Years', 'project-hub-suite'); ?></option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div class="phs-wiz-field" id="phsWizDurFixedWrap" style="margin-bottom:0; <?php echo $pw['unlock_duration_mode'] === 'fixed_date' ? '' : 'display:none;'; ?>">
+                          <label for="phsWizDurFixed"><?php esc_html_e('Expires On (Site Timezone)', 'project-hub-suite'); ?></label>
+                          <input id="phsWizDurFixed" name="phs_unlock_expires_at" type="datetime-local" value="<?php echo esc_attr($pw['unlock_expires_at']); ?>" />
+                        </div>
                       </div>
                     </div>
                   </div>

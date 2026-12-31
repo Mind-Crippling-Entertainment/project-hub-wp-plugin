@@ -402,7 +402,12 @@
         }
       }
     } catch (err) {
-      showBanner("phsDlError", "Could not load manifest.json (" + err.message + ").", true);
+      const msg = "Could not load manifest.json (" + err.message + ").";
+      showBanner("phsDlError", msg, true);
+      const cardsEl = document.getElementById(targetContainerId || "phsPlatformCards");
+      if (cardsEl && !document.getElementById("phsDlError")) {
+        cardsEl.innerHTML = `<div class="phs-card"><h2>Download Manifest Error</h2><p class="phs-sub" style="color:#fecaca;">${esc(msg)}</p></div>`;
+      }
     }
   }
 
@@ -758,8 +763,12 @@
       directWrap.style.display = "flex";
     }
 
-    if (noteEl && payload.expires_at) {
-      noteEl.textContent = "Your download access is unlocked in this browser until " + new Date(payload.expires_at).toLocaleString() + ".";
+    if (noteEl) {
+      if (payload.expires_at) {
+        noteEl.textContent = "Your download access is unlocked in this browser until " + new Date(payload.expires_at).toLocaleString() + ".";
+      } else {
+        noteEl.textContent = "Lifetime download access unlocked in this browser (never expires).";
+      }
     }
 
     if (safeManUrl) {

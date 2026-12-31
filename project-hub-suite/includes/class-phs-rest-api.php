@@ -569,6 +569,14 @@ class PHS_Rest_Api {
                 return new WP_REST_Response(['ok' => false, 'error' => 'PayPal download order session expired or does not match this project.'], 400);
             }
 
+            // Re-check limited-time cutoff BEFORE reserving discount or capturing payment
+            if (PHS_Paywall::is_fixed_offer_expired(PHS_Paywall::get_config($pid))) {
+                return new WP_REST_Response([
+                    'ok'    => false,
+                    'error' => 'This limited-time download has ended. You have not been charged.',
+                ], 410);
+            }
+
             // Atomically reserve/redeem limited-use discount code BEFORE capturing payment
             if (!empty($bound['discount_code_id'])) {
                 $disc_id = (int) $bound['discount_code_id'];

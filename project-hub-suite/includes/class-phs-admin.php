@@ -424,12 +424,13 @@ class PHS_Admin {
                 <th>Base Price</th>
                 <th>Discount Code</th>
                 <th>Final Paid</th>
+                <th>Access Expires</th>
                 <th>PayPal Order / Capture</th>
               </tr>
             </thead>
             <tbody>
               <?php if (empty($unlocks)): ?>
-                <tr><td colspan="7"><?php esc_html_e('No paywalled download unlocks recorded for this project yet.', 'project-hub-suite'); ?></td></tr>
+                <tr><td colspan="8"><?php esc_html_e('No paywalled download unlocks recorded for this project yet.', 'project-hub-suite'); ?></td></tr>
               <?php else: ?>
                 <?php foreach ($unlocks as $u): ?>
                   <tr>
@@ -460,6 +461,13 @@ class PHS_Admin {
                         <span class="phs-pill-free">FREE</span>
                       <?php else: ?>
                         <strong style="color:#15803d;"><?php echo esc_html(number_format((float) $u['final_amount'], 2) . ' ' . $u['currency']); ?></strong>
+                      <?php endif; ?>
+                    </td>
+                    <td>
+                      <?php if (empty($u['expires_at'])): ?>
+                        <span class="phs-pill-free"><?php esc_html_e('Lifetime', 'project-hub-suite'); ?></span>
+                      <?php else: ?>
+                        <?php echo esc_html((string) $u['expires_at']); ?>
                       <?php endif; ?>
                     </td>
                     <td>

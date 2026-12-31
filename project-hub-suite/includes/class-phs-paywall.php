@@ -58,31 +58,162 @@ class PHS_Paywall {
         $disc_meta = get_post_meta($project_id, '_phs_allow_discounts', true);
         $allow_discounts = ($disc_meta === '') ? true : (((int) $disc_meta) === 1);
 
+        $dur_mode = (string) get_post_meta($project_id, '_phs_unlock_duration_mode', true);
+        if (!in_array($dur_mode, ['global', 'forever', 'relative', 'fixed_date'], true)) {
+            $dur_mode = 'global';
+        }
+        $dur_val  = max(1, (int) (get_post_meta($project_id, '_phs_unlock_duration_value', true) ?: 72));
+        $dur_unit = (string) get_post_meta($project_id, '_phs_unlock_duration_unit', true);
+        if (!in_array($dur_unit, ['hours', 'days', 'weeks', 'months', 'years'], true)) {
+            $dur_unit = 'hours';
+        }
+        $dur_fixed = trim((string) get_post_meta($project_id, '_phs_unlock_expires_at', true));
+
         $currency = strtoupper(trim((string) ($global['currency'] ?? 'USD')));
 
-        return [
-            'enabled'             => $enabled,
-            'mode'                => $mode,
-            'regular_price'       => $regular_price,
-            'min_price'           => $min_price,
-            'sale_enabled'        => $sale_enabled,
-            'sale_active'         => $sale_active,
-            'sale_price'          => $sale_price,
-            'sale_start'          => $sale_start,
-            'sale_end'            => $sale_end,
-            'sale_label'          => $sale_label !== '' ? $sale_label : __('SALE', 'project-hub-suite'),
-            'effective_price'     => $effective_price,
-            'effective_min_price' => $effective_min,
-            'button_label'        => $btn_label,
-            'paypal_color'        => (string) ($global['pay_button_color'] ?? 'gold'),
-            'paypal_label'        => (string) ($global['pay_button_paypal_label'] ?? 'pay'),
-            'description'         => (string) get_post_meta($project_id, '_phs_pay_description', true),
-            'download_url'        => (string) get_post_meta($project_id, '_phs_pay_download_url', true),
-            'download_label'      => $dl_label,
-            'gate_manifest'       => $gate_manifest,
-            'allow_discounts'     => $allow_discounts,
-            'currency'            => $currency,
+        $cfg = [
+            'enabled'               => $enabled,
+            'mode'                  => $mode,
+            'regular_price'         => $regular_price,
+            'min_price'             => $min_price,
+            'sale_enabled'          => $sale_enabled,
+            'sale_active'           => $sale_active,
+            'sale_price'            => $sale_price,
+            'sale_start'            => $sale_start,
+            'sale_end'              => $sale_end,
+            'sale_label'            => $sale_label !== '' ? $sale_label : __('SALE', 'project-hub-suite'),
+            'effective_price'       => $effective_price,
+            'effective_min_price'   => $effective_min,
+            'button_label'          => $btn_label,
+            'paypal_color'          => (string) ($global['pay_button_color'] ?? 'gold'),
+            'paypal_label'          => (string) ($global['pay_button_paypal_label'] ?? 'pay'),
+            'description'           => (string) get_post_meta($project_id, '_phs_pay_description', true),
+            'download_url'          => (string) get_post_meta($project_id, '_phs_pay_download_url', true),
+            'download_label'        => $dl_label,
+            'gate_manifest'         => $gate_manifest,
+            'allow_discounts'       => $allow_discounts,
+            'unlock_duration_mode'  => $dur_mode,
+            'unlock_duration_value' => $dur_val,
+            'unlock_duration_unit'  => $dur_unit,
+            'unlock_expires_at'     => $dur_fixed,
+            'currency'              => $currency,
         ];
+
+        $cfg['duration_label']   = self::format_duration_label($cfg, $global);
+        $cfg['is_offer_expired'] = self::is_fixed_offer_expired($cfg);
+
+        return $cfg;
+    }
+
+    /**
+     * Human-readable summary of how long unlocked download access lasts for this project.
+     */
+    public static function format_duration_label(array $cfg, ?array $global = null): string {
+        $mode = (string) ($cfg['unlock_duration_mode'] ?? 'global');
+        if ($mode === 'forever') {
+            return __('Lifetime access (own forever)', 'project-hub-suite');
+        }
+        if ($mode === 'relative') {
+            $val  = max(1, (int) ($cfg['unlock_duration_value'] ?? 72));
+            $unit = (string) ($cfg['unlock_duration_unit'] ?? 'hours');
+            $unit_label = $val === 1 ? rtrim($unit, 's') : $unit;
+            return sprintf(__('%1$d %2$s of download access', 'project-hub-suite'), $val, $unit_label);
+        }
+        if ($mode === 'fixed_date' && !empty($cfg['unlock_expires_at'])) {
+            $tz = function_exists('wp_timezone') ? wp_timezone() : new DateTimeZone('UTC');
+            $dt = DateTimeImmutable::createFromFormat('Y-m-d\TH:i', (string) $cfg['unlock_expires_at'], $tz);
+            if ($dt instanceof DateTimeImmutable) {
+                return sprintf(__('Limited-time access until %s', 'project-hub-suite'), $dt->format('M j, Y g:i A T'));
+            }
+            return sprintf(__('Limited-time access until %s', 'project-hub-suite'), (string) $cfg['unlock_expires_at']);
+        }
+
+        $g = $global ?? phs_get_settings();
+        $h = max(0, (int) ($g['unlock_expiry_hours'] ?? 72));
+        if ($h === 0) {
+            return __('Lifetime access (own forever)', 'project-hub-suite');
+        }
+        return sprintf(__('%d hours of download access', 'project-hub-suite'), $h);
+    }
+
+    /**
+     * Check whether a fixed-date limited-time download window has already passed.
+     */
+    public static function is_fixed_offer_expired(array $cfg): bool {
+        if (($cfg['unlock_duration_mode'] ?? 'global') !== 'fixed_date') {
+            return false;
+        }
+        $raw = trim((string) ($cfg['unlock_expires_at'] ?? ''));
+        if ($raw === '') {
+            return false;
+        }
+        $tz = function_exists('wp_timezone') ? wp_timezone() : new DateTimeZone('UTC');
+        $dt = DateTimeImmutable::createFromFormat('Y-m-d\TH:i', $raw, $tz);
+        if ($dt === false) {
+            try {
+                $dt = new DateTimeImmutable($raw, $tz);
+            } catch (Exception $e) {
+                return false;
+            }
+        }
+        return time() >= $dt->getTimestamp();
+    }
+
+    /**
+     * Compute UTC MySQL DATETIME `expires_at` (or NULL for lifetime access) for a new unlock on this project.
+     */
+    public static function compute_unlock_expires_at(int $project_id): ?string {
+        $cfg  = self::get_config($project_id);
+        $mode = (string) ($cfg['unlock_duration_mode'] ?? 'global');
+        $utc  = new DateTimeZone('UTC');
+
+        if ($mode === 'forever') {
+            return null;
+        }
+
+        if ($mode === 'relative') {
+            $unit = (string) ($cfg['unlock_duration_unit'] ?? 'hours');
+            if (!in_array($unit, ['hours', 'days', 'weeks', 'months', 'years'], true)) {
+                $unit = 'hours';
+            }
+            $max_map = [
+                'hours'  => 876000,
+                'days'   => 36500,
+                'weeks'  => 5200,
+                'months' => 1200,
+                'years'  => 100,
+            ];
+            $val = min($max_map[$unit], max(1, (int) ($cfg['unlock_duration_value'] ?? 72)));
+            $dt  = (new DateTimeImmutable('now', $utc))->modify("+{$val} {$unit}");
+            if (!$dt instanceof DateTimeImmutable || (int) $dt->format('Y') > 9999) {
+                return null;
+            }
+            return $dt->format('Y-m-d H:i:s');
+        }
+
+        if ($mode === 'fixed_date') {
+            $raw = trim((string) ($cfg['unlock_expires_at'] ?? ''));
+            if ($raw === '') {
+                return null;
+            }
+            $tz = function_exists('wp_timezone') ? wp_timezone() : $utc;
+            $dt = DateTimeImmutable::createFromFormat('Y-m-d\TH:i', $raw, $tz);
+            if ($dt === false) {
+                try {
+                    $dt = new DateTimeImmutable($raw, $tz);
+                } catch (Exception $e) {
+                    return null;
+                }
+            }
+            return $dt->setTimezone($utc)->format('Y-m-d H:i:s');
+        }
+
+        // Default: global setting
+        $global       = phs_get_settings();
+        $expiry_hours = max(0, (int) ($global['unlock_expiry_hours'] ?? 72));
+        return $expiry_hours > 0
+            ? gmdate('Y-m-d H:i:s', time() + ($expiry_hours * HOUR_IN_SECONDS))
+            : null;
     }
 
     /**
@@ -158,6 +289,9 @@ class PHS_Paywall {
 
         if (!$cfg['enabled']) {
             return ['ok' => false, 'error' => 'Paywall is not enabled for this project.'];
+        }
+        if (!empty($cfg['is_offer_expired'])) {
+            return ['ok' => false, 'error' => 'This limited-time download has ended.'];
         }
 
         if ($cfg['mode'] === 'pwyw') {

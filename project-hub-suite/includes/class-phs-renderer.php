@@ -179,9 +179,18 @@ class PHS_Renderer {
             <?php if ($is_pwyw): ?>
               <span class="phs-pwyw-badge"><?php esc_html_e('Pay What You Want', 'project-hub-suite'); ?></span>
             <?php endif; ?>
+            <?php if (!empty($paywall['duration_label'])): ?>
+              <span class="phs-pill"><?php echo esc_html($paywall['duration_label']); ?></span>
+            <?php endif; ?>
           </div>
 
           <h2><?php echo esc_html($paywall['button_label']); ?> &mdash; <?php echo esc_html($title); ?></h2>
+          <?php if (!empty($paywall['is_offer_expired'])): ?>
+            <div class="phs-banner phs-err show" style="margin-top:12px;">
+              <?php esc_html_e('This limited-time download has ended and is no longer available for purchase or unlock.', 'project-hub-suite'); ?>
+            </div>
+          </div>
+          <?php return; endif; ?>
           <?php if ($paywall['description'] !== ''): ?>
             <p class="phs-sub"><?php echo nl2br(esc_html($paywall['description'])); ?></p>
           <?php else: ?>
