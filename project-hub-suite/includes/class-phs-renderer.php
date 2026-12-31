@@ -50,6 +50,9 @@ class PHS_Renderer {
         if (self::$rendering_portal || !is_singular(PHS_CPT) || !in_the_loop() || !is_main_query()) {
             return $content;
         }
+        if (post_password_required(get_the_ID())) {
+            return $content;
+        }
         return self::render_portal(get_the_ID(), $content);
     }
 
@@ -72,6 +75,9 @@ class PHS_Renderer {
         if ($post->post_status !== 'publish' && !current_user_can('read_post', $pid)) {
             return '';
         }
+        if (post_password_required($post)) {
+            return get_the_password_form($post);
+        }
         self::$rendering_portal = true;
         try {
             $content_html = apply_filters('the_content', $post->post_content);
@@ -92,6 +98,9 @@ class PHS_Renderer {
         }
         if (get_post_status($pid) !== 'publish' && !current_user_can('read_post', $pid)) {
             return '';
+        }
+        if (post_password_required($pid)) {
+            return get_the_password_form($pid);
         }
         $paywall      = PHS_Paywall::get_public_config($pid);
         $opts         = phs_get_settings();

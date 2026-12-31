@@ -1,0 +1,92 @@
+diff --git a/project-hub-suite/includes/class-phs-renderer.php b/project-hub-suite/includes/class-phs-renderer.php
+index bd16ada..62d2dd4 100644
+--- a/project-hub-suite/includes/class-phs-renderer.php
++++ b/project-hub-suite/includes/class-phs-renderer.php
+@@ -50,6 +50,9 @@ class PHS_Renderer {
+         if (self::$rendering_portal || !is_singular(PHS_CPT) || !in_the_loop() || !is_main_query()) {
+             return $content;
+         }
++        if (post_password_required(get_the_ID())) {
++            return $content;
++        }
+         return self::render_portal(get_the_ID(), $content);
+     }
+ 
+@@ -72,6 +75,9 @@ class PHS_Renderer {
+         if ($post->post_status !== 'publish' && !current_user_can('read_post', $pid)) {
+             return '';
+         }
++        if (post_password_required($post)) {
++            return get_the_password_form($post);
++        }
+         self::$rendering_portal = true;
+         try {
+             $content_html = apply_filters('the_content', $post->post_content);
+@@ -93,6 +99,9 @@ class PHS_Renderer {
+         if (get_post_status($pid) !== 'publish' && !current_user_can('read_post', $pid)) {
+             return '';
+         }
++        if (post_password_required($pid)) {
++            return get_the_password_form($pid);
++        }
+         $paywall      = PHS_Paywall::get_public_config($pid);
+         $opts         = phs_get_settings();
+         $paypal_ready = trim((string) ($opts['client_id'] ?? '')) !== '' && trim((string) ($opts['client_id'] ?? '')) !== 'YOUR_PAYPAL_CLIENT_ID';
+diff --git a/project-hub-suite/includes/class-phs-rest-api.php b/project-hub-suite/includes/class-phs-rest-api.php
+index 1668c59..c833c63 100644
+--- a/project-hub-suite/includes/class-phs-rest-api.php
++++ b/project-hub-suite/includes/class-phs-rest-api.php
+@@ -95,7 +95,8 @@ class PHS_Rest_Api {
+     private static function is_valid_project(int $project_id): bool {
+         return $project_id > 0
+             && get_post_type($project_id) === PHS_CPT
+-            && get_post_status($project_id) === 'publish';
++            && get_post_status($project_id) === 'publish'
++            && !post_password_required($project_id);
+     }
+ 
+     private static function check_rate_limit(string $bucket, int $max_hits, int $window_seconds): bool {
+@@ -292,6 +293,14 @@ class PHS_Rest_Api {
+             return new WP_REST_Response(['ok' => false, 'error' => 'PayPal capture details missing.'], 502);
+         }
+ 
++        // A COMPLETED order can still hold a PENDING or DECLINED capture
++        $cap_status = (string) ($capObj['status'] ?? '');
++        if ($cap_status !== 'COMPLETED') {
++            error_log('[PHS] Donation capture ' . $capObj['id'] . ' (order ' . $orderId . ') not settled: ' . $cap_status);
++            $msg = $cap_status === 'PENDING' ? 'Your payment has not cleared yet. Please do not pay again. Contact support with your PayPal receipt.' : 'PayPal did not complete this payment.';
++            return new WP_REST_Response(['ok' => false, 'error' => $msg], 402);
++        }
++
+         // Verify PayPal custom_id binds this order to this project (guards against expired transients & cross-project replay)
+         $custom_id       = (string) ($capObj['custom_id'] ?? ($captured['purchase_units'][0]['custom_id'] ?? ''));
+         $expected_prefix = sprintf('phs:%d:', $pid);
+@@ -530,6 +539,9 @@ class PHS_Rest_Api {
+             if ((int) $existing['project_id'] !== $pid) {
+                 return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not match this project.'], 400);
+             }
++            if (!empty($existing['expires_at']) && (string) $existing['expires_at'] <= current_time('mysql', true)) {
++                return new WP_REST_Response(['ok' => false, 'error' => 'This download access has expired.'], 410);
++            }
+             $payload = PHS_Paywall::build_unlock_payload($pid, (string) $existing['unlock_token'], $existing['expires_at'] ?? null);
+             return new WP_REST_Response(array_merge([
+                 'ok'       => true,
+@@ -586,6 +598,18 @@ class PHS_Rest_Api {
+                 return new WP_REST_Response(['ok' => false, 'error' => 'PayPal capture details missing.'], 502);
+             }
+ 
++            // A COMPLETED order can still hold a PENDING or DECLINED capture
++            $cap_status = (string) ($capObj['status'] ?? '');
++            if ($cap_status !== 'COMPLETED') {
++                error_log('[PHS] Download capture ' . $capObj['id'] . ' (order ' . $orderId . ') not settled: ' . $cap_status);
++                // Keep the discount use reserved while a payment is still pending
++                if ($cap_status !== 'PENDING' && $discount_reserved_id > 0) {
++                    PHS_Database::release_discount_code($discount_reserved_id);
++                }
++                $msg = $cap_status === 'PENDING' ? 'Your payment has not cleared yet. Please do not pay again. Contact support with your PayPal receipt.' : 'PayPal did not complete this payment.';
++                return new WP_REST_Response(['ok' => false, 'error' => $msg], 402);
++            }
++
+             $amount      = round((float) ($capObj['amount']['value'] ?? 0), 2);
+             $currency    = strtoupper((string) ($capObj['amount']['currency_code'] ?? ''));
+             $custom_id   = (string) ($capObj['custom_id'] ?? ($captured['purchase_units'][0]['custom_id'] ?? ''));
