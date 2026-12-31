@@ -3,7 +3,7 @@
  * Plugin Name:       Project Hub Suite
  * Plugin URI:        https://mce.llc
  * Description:       Create rich, dark-workstation Project Portals with structured Overview, live Update Manifest Downloads & xdelta3 Patches, per-project Bug/Issue Tracker & Feature Requests, PayPal Orders v2 Donations (General, Bug Fix Bounties, Feature Sponsorships, Anonymous or Named), per-project Funding Goals, and a full Admin Donations & Goals Status Dashboard.
- * Version:           1.0.0
+ * Version:           1.1.0
  * Requires at least: 7.2
  * Requires PHP:      8.1
  * Author:            Mind Crippling Entertainment LLC
@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('PHS_VERSION', '1.0.0');
+define('PHS_VERSION', '1.1.0');
 define('PHS_PLUGIN_FILE', __FILE__);
 define('PHS_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('PHS_PLUGIN_URL', plugin_dir_url(__FILE__));
@@ -28,6 +28,7 @@ define('PHS_CPT', 'phs_project');
 
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-database.php';
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-cpt.php';
+require_once PHS_PLUGIN_DIR . 'includes/class-phs-paywall.php';
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-rest-api.php';
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-renderer.php';
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-admin.php';
@@ -40,14 +41,24 @@ function phs_get_settings(): array {
     if (!is_array($saved)) {
         $saved = [];
     }
-    return array_merge([
-        'environment'   => 'sandbox',
-        'client_id'     => '',
-        'client_secret' => '',
-        'currency'      => 'USD',
-        'min_amount'    => 1.00,
-        'max_amount'    => 10000.00,
+    $merged = array_merge([
+        'environment'             => 'sandbox',
+        'client_id'               => '',
+        'client_secret'           => '',
+        'currency'                => 'USD',
+        'min_amount'              => 1.00,
+        'max_amount'              => 10000.00,
+        'pay_button_label'        => 'Pay & Unlock Download',
+        'pay_button_color'        => 'gold',
+        'pay_button_paypal_label' => 'pay',
+        'unlock_expiry_hours'     => 72,
     ], $saved);
+
+    if (defined('PHS_PAYPAL_CLIENT_SECRET') && is_string(PHS_PAYPAL_CLIENT_SECRET) && PHS_PAYPAL_CLIENT_SECRET !== '') {
+        $merged['client_secret'] = PHS_PAYPAL_CLIENT_SECRET;
+    }
+
+    return $merged;
 }
 
 register_activation_hook(__FILE__, static function (): void {

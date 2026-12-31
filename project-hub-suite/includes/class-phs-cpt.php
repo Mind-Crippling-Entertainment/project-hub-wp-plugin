@@ -50,6 +50,15 @@ class PHS_CPT {
             'normal',
             'high'
         );
+
+        add_meta_box(
+            'phs_project_paywall',
+            __('Pay Button & Gated Download (Set Price, Pay What You Want, Sales & Discounts)', 'project-hub-suite'),
+            [__CLASS__, 'render_paywall_meta_box'],
+            PHS_CPT,
+            'normal',
+            'high'
+        );
     }
 
     public static function get_project_meta(int $post_id): array {
@@ -171,6 +180,121 @@ class PHS_CPT {
         <?php
     }
 
+    public static function render_paywall_meta_box(WP_Post $post): void {
+        $cfg           = PHS_Paywall::get_config($post->ID);
+        $discounts_url = add_query_arg(['post_type' => PHS_CPT, 'page' => 'phs-discounts'], admin_url('edit.php'));
+        $paypal_url    = add_query_arg(['post_type' => PHS_CPT, 'page' => 'phs-paypal-settings'], admin_url('edit.php'));
+        ?>
+        <div class="phs-meta-field">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input id="phs_pay_enabled" name="phs_pay_enabled" type="checkbox" value="1" <?php checked($cfg['enabled']); ?> />
+            <span><?php esc_html_e('Hide download link behind a Pay Button (Paywall)', 'project-hub-suite'); ?></span>
+          </label>
+          <p class="description"><?php esc_html_e('When enabled, the protected download URL below is never printed in page HTML until a visitor pays via PayPal or redeems a free discount code.', 'project-hub-suite'); ?></p>
+        </div>
+
+        <div class="phs-meta-grid">
+          <div class="phs-meta-field">
+            <label for="phs_pay_download_url"><?php esc_html_e('Protected Download URL (Hidden Until Paid)', 'project-hub-suite'); ?></label>
+            <input id="phs_pay_download_url" name="phs_pay_download_url" type="url" value="<?php echo esc_attr($cfg['download_url']); ?>" placeholder="https://example.com/files/my-release.zip" />
+          </div>
+          <div class="phs-meta-field">
+            <label for="phs_pay_download_label"><?php esc_html_e('Unlocked Download Button Label', 'project-hub-suite'); ?></label>
+            <input id="phs_pay_download_label" name="phs_pay_download_label" type="text" value="<?php echo esc_attr($cfg['download_label']); ?>" placeholder="Download Release (.zip)" />
+          </div>
+        </div>
+
+        <div class="phs-meta-grid">
+          <div class="phs-meta-field">
+            <label for="phs_pay_button_label"><?php esc_html_e('Pay / Unlock Button Label (optional override)', 'project-hub-suite'); ?></label>
+            <input id="phs_pay_button_label" name="phs_pay_button_label" type="text" value="<?php echo esc_attr((string) get_post_meta($post->ID, '_phs_pay_button_label', true)); ?>" placeholder="<?php echo esc_attr($cfg['button_label']); ?>" />
+          </div>
+          <div class="phs-meta-field" style="display:flex; flex-direction:column; justify-content:center; gap:6px;">
+            <label style="display:flex; align-items:center; gap:8px; font-weight:500; cursor:pointer;">
+              <input name="phs_pay_gate_manifest" type="checkbox" value="1" <?php checked($cfg['gate_manifest']); ?> />
+              <span><?php esc_html_e('Also hide Manifest Downloads & Patches behind paywall', 'project-hub-suite'); ?></span>
+            </label>
+            <label style="display:flex; align-items:center; gap:8px; font-weight:500; cursor:pointer;">
+              <input name="phs_allow_discounts" type="checkbox" value="1" <?php checked($cfg['allow_discounts']); ?> />
+              <span><?php esc_html_e('Allow Discount Codes on this download', 'project-hub-suite'); ?></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="phs-meta-field">
+          <label for="phs_pay_description"><?php esc_html_e('Paywall Pitch / Description (shown above the Pay Button)', 'project-hub-suite'); ?></label>
+          <textarea id="phs_pay_description" name="phs_pay_description" rows="2" placeholder="Get instant access to the full installer and future updates..."><?php echo esc_textarea($cfg['description']); ?></textarea>
+        </div>
+
+        <hr class="phs-meta-hr" />
+        <h3><?php esc_html_e('Pricing Mode', 'project-hub-suite'); ?></h3>
+
+        <div class="phs-meta-grid">
+          <div class="phs-meta-field">
+            <label for="phs_pay_mode"><?php esc_html_e('Pricing Type', 'project-hub-suite'); ?></label>
+            <select id="phs_pay_mode" name="phs_pay_mode" style="width:100%;">
+              <option value="fixed" <?php selected($cfg['mode'], 'fixed'); ?>><?php esc_html_e('Set Price (Fixed)', 'project-hub-suite'); ?></option>
+              <option value="pwyw" <?php selected($cfg['mode'], 'pwyw'); ?>><?php esc_html_e('Pay What You Want', 'project-hub-suite'); ?></option>
+            </select>
+          </div>
+
+          <div class="phs-meta-field">
+            <label for="phs_pay_price"><?php printf(esc_html__('Regular / Suggested Price (%s)', 'project-hub-suite'), esc_html($cfg['currency'])); ?></label>
+            <input id="phs_pay_price" name="phs_pay_price" type="number" step="0.01" min="0" value="<?php echo esc_attr($cfg['regular_price'] > 0 ? number_format($cfg['regular_price'], 2, '.', '') : '0.00'); ?>" />
+          </div>
+
+          <div class="phs-meta-field">
+            <label for="phs_pay_min_price"><?php printf(esc_html__('Minimum Price for Pay What You Want (%s)', 'project-hub-suite'), esc_html($cfg['currency'])); ?></label>
+            <input id="phs_pay_min_price" name="phs_pay_min_price" type="number" step="0.01" min="0" value="<?php echo esc_attr(number_format($cfg['min_price'], 2, '.', '')); ?>" />
+            <p class="description"><?php esc_html_e('Set to 0.00 to let visitors optionally download for free, or set a minimum floor (e.g. 5.00).', 'project-hub-suite'); ?></p>
+          </div>
+        </div>
+
+        <hr class="phs-meta-hr" />
+        <h3><?php esc_html_e('Sale Pricing (Optional)', 'project-hub-suite'); ?></h3>
+
+        <div class="phs-meta-field">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input id="phs_sale_enabled" name="phs_sale_enabled" type="checkbox" value="1" <?php checked($cfg['sale_enabled']); ?> />
+            <span><?php esc_html_e('Enable Sale Price', 'project-hub-suite'); ?></span>
+            <?php if ($cfg['sale_active']): ?>
+              <span style="background:#dcfce7; color:#166534; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600;"><?php esc_html_e('SALE ACTIVE NOW', 'project-hub-suite'); ?></span>
+            <?php endif; ?>
+          </label>
+        </div>
+
+        <div class="phs-meta-grid">
+          <div class="phs-meta-field">
+            <label for="phs_sale_price"><?php printf(esc_html__('Sale Price (%s)', 'project-hub-suite'), esc_html($cfg['currency'])); ?></label>
+            <input id="phs_sale_price" name="phs_sale_price" type="number" step="0.01" min="0" value="<?php echo esc_attr(get_post_meta($post->ID, '_phs_sale_price', true) !== '' ? number_format($cfg['sale_price'], 2, '.', '') : ''); ?>" placeholder="e.g. 9.99 (0.00 = free sale)" />
+          </div>
+          <div class="phs-meta-field">
+            <label for="phs_sale_label"><?php esc_html_e('Sale Badge Text', 'project-hub-suite'); ?></label>
+            <input id="phs_sale_label" name="phs_sale_label" type="text" value="<?php echo esc_attr((string) get_post_meta($post->ID, '_phs_sale_label', true)); ?>" placeholder="e.g. 50% OFF Launch Sale" />
+          </div>
+          <div class="phs-meta-field">
+            <label for="phs_sale_start"><?php esc_html_e('Sale Starts (optional)', 'project-hub-suite'); ?></label>
+            <input id="phs_sale_start" name="phs_sale_start" type="datetime-local" value="<?php echo esc_attr($cfg['sale_start']); ?>" style="width:100%;" />
+          </div>
+          <div class="phs-meta-field">
+            <label for="phs_sale_end"><?php esc_html_e('Sale Ends (optional)', 'project-hub-suite'); ?></label>
+            <input id="phs_sale_end" name="phs_sale_end" type="datetime-local" value="<?php echo esc_attr($cfg['sale_end']); ?>" style="width:100%;" />
+          </div>
+        </div>
+
+        <p class="description">
+          <?php
+          printf(
+              esc_html__('Standalone Pay Button shortcode: %1$s | Manage %2$s or %3$s.', 'project-hub-suite'),
+              '<code>[project_hub_paywall id="' . (int) $post->ID . '"]</code>',
+              '<a href="' . esc_url($discounts_url) . '">' . esc_html__('Discount Codes', 'project-hub-suite') . '</a>',
+              '<a href="' . esc_url($paypal_url) . '">' . esc_html__('PayPal & Pay Button Settings', 'project-hub-suite') . '</a>'
+          );
+          ?>
+        </p>
+        <?php
+    }
+
     public static function save_meta_boxes(int $post_id, WP_Post $post): void {
         if (!isset($_POST['phs_project_meta_nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['phs_project_meta_nonce'])), 'phs_save_project_meta')) {
             return;
@@ -216,5 +340,32 @@ class PHS_CPT {
 
         $goal = max(0.0, round((float) ($_POST['phs_donation_goal'] ?? 0), 2));
         update_post_meta($post_id, '_phs_donation_goal', $goal);
+
+        // Paywall / Pay Button settings
+        update_post_meta($post_id, '_phs_pay_enabled', !empty($_POST['phs_pay_enabled']) ? 1 : 0);
+        update_post_meta($post_id, '_phs_pay_download_url', esc_url_raw(wp_unslash($_POST['phs_pay_download_url'] ?? '')));
+        update_post_meta($post_id, '_phs_pay_download_label', sanitize_text_field(wp_unslash($_POST['phs_pay_download_label'] ?? '')));
+        update_post_meta($post_id, '_phs_pay_button_label', sanitize_text_field(wp_unslash($_POST['phs_pay_button_label'] ?? '')));
+        update_post_meta($post_id, '_phs_pay_description', sanitize_textarea_field(wp_unslash($_POST['phs_pay_description'] ?? '')));
+        update_post_meta($post_id, '_phs_pay_gate_manifest', !empty($_POST['phs_pay_gate_manifest']) ? 1 : 0);
+        update_post_meta($post_id, '_phs_allow_discounts', !empty($_POST['phs_allow_discounts']) ? 1 : 0);
+
+        $pay_mode = sanitize_text_field(wp_unslash($_POST['phs_pay_mode'] ?? 'fixed'));
+        update_post_meta($post_id, '_phs_pay_mode', in_array($pay_mode, ['fixed', 'pwyw'], true) ? $pay_mode : 'fixed');
+
+        update_post_meta($post_id, '_phs_pay_price', max(0.0, round((float) ($_POST['phs_pay_price'] ?? 0), 2)));
+        update_post_meta($post_id, '_phs_pay_min_price', max(0.0, round((float) ($_POST['phs_pay_min_price'] ?? 0), 2)));
+
+        // Sale settings
+        update_post_meta($post_id, '_phs_sale_enabled', !empty($_POST['phs_sale_enabled']) ? 1 : 0);
+        $raw_sale_price = trim((string) wp_unslash($_POST['phs_sale_price'] ?? ''));
+        if ($raw_sale_price === '') {
+            delete_post_meta($post_id, '_phs_sale_price');
+        } else {
+            update_post_meta($post_id, '_phs_sale_price', max(0.0, round((float) $raw_sale_price, 2)));
+        }
+        update_post_meta($post_id, '_phs_sale_label', sanitize_text_field(wp_unslash($_POST['phs_sale_label'] ?? '')));
+        update_post_meta($post_id, '_phs_sale_start', sanitize_text_field(wp_unslash($_POST['phs_sale_start'] ?? '')));
+        update_post_meta($post_id, '_phs_sale_end', sanitize_text_field(wp_unslash($_POST['phs_sale_end'] ?? '')));
     }
 }

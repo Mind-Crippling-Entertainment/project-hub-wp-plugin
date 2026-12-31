@@ -66,3 +66,36 @@
   background: #f3f4f6;
   color: #4b5563;
 }
+
+.phs-pill-free,
+.phs-pill-sale {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.phs-pill-free {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.phs-pill-sale {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.phs-admin-card {
+  background: #ffffff;
+  border: 1px solid #c3c4c7;
+  border-radius: 6px;
+  padding: 18px 20px;
+  margin: 16px 0 24px;
+}
+
+.phs-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+}

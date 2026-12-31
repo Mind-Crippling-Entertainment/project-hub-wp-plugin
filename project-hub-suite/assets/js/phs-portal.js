@@ -6,6 +6,7 @@
   const MIN_AMOUNT = Number(cfg.minAmount || 1);
   const MAX_AMOUNT = Number(cfg.maxAmount || 10000);
   const MANIFEST_URL = cfg.manifestUrl || "";
+  const PAYWALL = cfg.paywall || null;
 
   let summaryData = null;
   let activeFilter = "all";
@@ -29,6 +30,17 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function safeHttpUrl(u) {
+    if (!u || typeof u !== "string") return "";
+    try {
+      const parsed = new URL(u.trim(), window.location.origin);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.href;
+      }
+    } catch (_) {}
+    return "";
   }
 
   function showBanner(id, msg, isErr) {
@@ -84,13 +96,13 @@
   // 2. Live Manifest Downloads
   function resolveAsset(manifestUrl, rel) {
     if (!rel) return "";
-    if (/^https?:\/\//i.test(rel)) return rel;
+    if (/^https?:\/\//i.test(rel)) return safeHttpUrl(rel);
     const clean = manifestUrl.split("?")[0];
     const dir = clean.slice(0, clean.lastIndexOf("/") + 1);
     if (dir.toLowerCase().endsWith("/patches/") && /^(patches|releases)\//i.test(rel)) {
-      return dir.slice(0, -"patches/".length) + rel;
+      return safeHttpUrl(dir.slice(0, -"patches/".length) + rel);
     }
-    return dir + rel;
+    return safeHttpUrl(dir + rel);
   }
 
   const copyBtn = document.getElementById("phsCopyManifest");
@@ -105,10 +117,11 @@
     });
   }
 
-  async function loadManifest() {
-    if (!MANIFEST_URL) return;
+  async function loadManifest(overrideUrl) {
+    const targetUrl = overrideUrl || MANIFEST_URL;
+    if (!targetUrl) return;
     try {
-      const res = await fetch(MANIFEST_URL + "?t=" + Date.now(), { cache: "no-store" });
+      const res = await fetch(targetUrl + "?t=" + Date.now(), { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       const m = await res.json();
       const ver = m.latest_version ? "v" + m.latest_version : "Latest";
@@ -134,7 +147,9 @@
       const setLink = (id, rel, label) => {
         const el = document.getElementById(id);
         if (!el || !rel) return;
-        el.href = resolveAsset(MANIFEST_URL, rel);
+        const href = resolveAsset(targetUrl, rel);
+        if (!href) return;
+        el.href = href;
         if (label) el.textContent = label;
         el.classList.remove("phs-disabled");
       };
@@ -166,7 +181,7 @@
             size: xp.size_bytes,
             notes: xp.notes || m.release_notes || "—",
             sha: xp.sha256 || "",
-            dl: resolveAsset(MANIFEST_URL, xp.url || xp.file || ""),
+            dl: resolveAsset(targetUrl, xp.url || xp.file || ""),
           });
         }
       }
@@ -468,9 +483,279 @@
     }).render("#phsPaypalButtons");
   }
 
+  // 5. Paywall Gated Downloads (Set Price, PWYW, Sales & Discount Codes)
+  let appliedDiscount = null;
+
+  function getPaywallBaseAmount() {
+    if (!PAYWALL) return 0;
+    if (PAYWALL.mode === "pwyw") {
+      const inp = document.getElementById("phsPayCustomAmount");
+      const v = inp ? Number(inp.value) : Number(PAYWALL.effective_price || 0);
+      return Number.isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : 0;
+    }
+    return Number(PAYWALL.effective_price || 0);
+  }
+
+  function updatePaywallSummaryUI() {
+    if (!PAYWALL || !PAYWALL.enabled) return;
+    const base = getPaywallBaseAmount();
+    let discAmt = 0;
+
+    if (appliedDiscount) {
+      if (appliedDiscount.discount_type === "free") {
+        discAmt = base;
+      } else if (appliedDiscount.discount_type === "percent") {
+        const pct = Math.min(100, Math.max(0, Number(appliedDiscount.discount_value || 0)));
+        discAmt = Math.round(base * (pct / 100) * 100) / 100;
+      } else {
+        discAmt = Math.min(base, Math.max(0, Number(appliedDiscount.discount_value || 0)));
+      }
+    }
+
+    const finalAmt = Math.max(0, Math.round((base - discAmt) * 100) / 100);
+    const subEl = document.getElementById("phsPaySubtotal");
+    const discRow = document.getElementById("phsPayDiscountRow");
+    const discLbl = document.getElementById("phsPayDiscountLabel");
+    const discAmtEl = document.getElementById("phsPayDiscountAmt");
+    const totalEl = document.getElementById("phsPayTotal");
+    const freeWrap = document.getElementById("phsPayFreeWrap");
+    const paidWrap = document.getElementById("phsPayPaidWrap");
+
+    if (subEl) subEl.textContent = fmtMoney(base);
+    if (discRow) discRow.style.display = appliedDiscount ? "flex" : "none";
+    if (discLbl && appliedDiscount) discLbl.textContent = `Discount (${appliedDiscount.code} — ${appliedDiscount.discount_label})`;
+    if (discAmtEl) discAmtEl.textContent = "-" + fmtMoney(discAmt);
+    if (totalEl) totalEl.textContent = finalAmt <= 0 ? "FREE" : fmtMoney(finalAmt);
+
+    if (freeWrap) freeWrap.style.display = finalAmt <= 0 ? "block" : "none";
+    if (paidWrap) paidWrap.style.display = finalAmt <= 0 ? "none" : "block";
+  }
+
+  function applyUnlockedPayload(payload) {
+    if (!payload || !payload.unlocked) return;
+    if (payload.unlock_token && PROJECT_ID) {
+      try {
+        window.localStorage.setItem("phs_unlock_" + PROJECT_ID, payload.unlock_token);
+      } catch (_) {}
+    }
+
+    const gate = document.getElementById("phsPaywallGate");
+    const unlockedBox = document.getElementById("phsUnlockedBox");
+    const directWrap = document.getElementById("phsUnlockedDirectWrap");
+    const directLink = document.getElementById("phsUnlockedDirectLink");
+    const noteEl = document.getElementById("phsUnlockedNote");
+
+    if (gate) gate.style.display = "none";
+    if (unlockedBox) unlockedBox.style.display = "block";
+
+    const safeDlUrl = safeHttpUrl(payload.download_url);
+    const safeManUrl = safeHttpUrl(payload.manifest_url);
+    const safeProjUrl = safeHttpUrl(payload.project_url);
+
+    if (safeDlUrl && directLink && directWrap) {
+      directLink.href = safeDlUrl;
+      if (payload.download_label) directLink.textContent = payload.download_label;
+      directWrap.style.display = "flex";
+    }
+
+    if (noteEl && payload.expires_at) {
+      noteEl.textContent = "Your download access is unlocked in this browser until " + new Date(payload.expires_at).toLocaleString() + ".";
+    }
+
+    if (safeManUrl) {
+      const mWrap = document.getElementById("phsManifestWrap");
+      const mInput = document.getElementById("phsManifestInput");
+      const mRaw = document.getElementById("phsManifestRawLink");
+      if (mWrap) {
+        mWrap.style.display = "block";
+        if (mInput) mInput.value = safeManUrl;
+        if (mRaw) mRaw.href = safeManUrl;
+        loadManifest(safeManUrl);
+      } else if (!safeDlUrl && directLink && directWrap) {
+        directLink.href = safeProjUrl || safeManUrl;
+        directLink.textContent = safeProjUrl ? "Open Unlocked Downloads →" : "Open Release Manifest →";
+        directWrap.style.display = "flex";
+      }
+    }
+  }
+
+  function initPaywall() {
+    if (!PAYWALL || !PAYWALL.enabled) return;
+
+    const pwywInput = document.getElementById("phsPayCustomAmount");
+    const pwywBtns = document.querySelectorAll(".phs-pwyw-presets [data-pwyw-amt]");
+    pwywBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        pwywBtns.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        if (pwywInput) pwywInput.value = Number(btn.getAttribute("data-pwyw-amt") || 0).toFixed(2);
+        updatePaywallSummaryUI();
+      });
+    });
+    if (pwywInput) {
+      pwywInput.addEventListener("input", () => {
+        pwywBtns.forEach((b) => b.classList.remove("active"));
+        updatePaywallSummaryUI();
+      });
+    }
+
+    const discInput = document.getElementById("phsDiscountInput");
+    const applyBtn = document.getElementById("phsApplyDiscountBtn");
+    const removeBtn = document.getElementById("phsRemoveDiscountBtn");
+    const appliedWrap = document.getElementById("phsDiscountAppliedWrap");
+    const appliedText = document.getElementById("phsDiscountAppliedText");
+
+    async function validateAndApplyCode() {
+      if (!discInput) return;
+      const code = discInput.value.trim();
+      if (!code) {
+        showBanner("phsPaywallBanner", "Please enter a discount code.", true);
+        return;
+      }
+      try {
+        const res = await apiPost("paywall/validate-code", {
+          project_id: PROJECT_ID,
+          code,
+          custom_amount: PAYWALL.mode === "pwyw" ? getPaywallBaseAmount() : null,
+        });
+        if (!res.ok) {
+          showBanner("phsPaywallBanner", res.error || "Invalid discount code.", true);
+          return;
+        }
+        appliedDiscount = {
+          code: res.discount_code,
+          discount_type: res.discount_type,
+          discount_value: res.discount_value,
+          discount_label: res.discount_label,
+          discount_amount: res.discount_amount,
+        };
+        if (appliedText) {
+          appliedText.textContent = `${res.discount_code} applied (${res.discount_label})`;
+        }
+        if (appliedWrap) appliedWrap.style.display = "inline-flex";
+        showBanner("phsPaywallBanner", `Discount code ${res.discount_code} applied!`, false);
+        updatePaywallSummaryUI();
+      } catch (_) {
+        showBanner("phsPaywallBanner", "Network error validating discount code.", true);
+      }
+    }
+
+    if (applyBtn) applyBtn.addEventListener("click", validateAndApplyCode);
+    if (discInput) {
+      discInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          validateAndApplyCode();
+        }
+      });
+    }
+    if (removeBtn) {
+      removeBtn.addEventListener("click", () => {
+        appliedDiscount = null;
+        if (discInput) discInput.value = "";
+        if (appliedWrap) appliedWrap.style.display = "none";
+        const banner = document.getElementById("phsPaywallBanner");
+        if (banner) banner.className = "phs-banner";
+        updatePaywallSummaryUI();
+      });
+    }
+
+    const freeBtn = document.getElementById("phsUnlockFreeBtn");
+    if (freeBtn) {
+      freeBtn.addEventListener("click", async () => {
+        freeBtn.disabled = true;
+        try {
+          const res = await apiPost("paywall/unlock-free", {
+            project_id: PROJECT_ID,
+            custom_amount: PAYWALL.mode === "pwyw" ? getPaywallBaseAmount() : null,
+            discount_code: appliedDiscount ? appliedDiscount.code : "",
+          });
+          if (!res.ok) {
+            showBanner("phsPaywallBanner", res.error || "Could not unlock download.", true);
+            return;
+          }
+          applyUnlockedPayload(res);
+        } catch (_) {
+          showBanner("phsPaywallBanner", "Network error unlocking download.", true);
+        } finally {
+          freeBtn.disabled = false;
+        }
+      });
+    }
+
+    const ppContainer = document.getElementById("phsPaywallPaypalButtons");
+    if (window.paypal && ppContainer) {
+      window.paypal.Buttons({
+        style: {
+          layout: "vertical",
+          color: PAYWALL.paypal_color || "gold",
+          shape: "rect",
+          label: PAYWALL.paypal_label || "pay",
+        },
+        createOrder: async () => {
+          const base = getPaywallBaseAmount();
+          if (PAYWALL.mode === "pwyw" && base < Number(PAYWALL.effective_min_price || 0)) {
+            showBanner("phsPaywallBanner", `Minimum amount is ${fmtMoney(PAYWALL.effective_min_price)}.`, true);
+            throw new Error("Below minimum");
+          }
+          const res = await apiPost("paywall/create-order", {
+            project_id: PROJECT_ID,
+            custom_amount: PAYWALL.mode === "pwyw" ? base : null,
+            discount_code: appliedDiscount ? appliedDiscount.code : "",
+          });
+          if (!res.ok || !res.order_id) {
+            showBanner("phsPaywallBanner", res.error || "Could not start PayPal checkout.", true);
+            throw new Error(res.error || "create-order failed");
+          }
+          return res.order_id;
+        },
+        onApprove: async (data) => {
+          const res = await apiPost("paywall/capture-order", {
+            project_id: PROJECT_ID,
+            order_id: data.orderID,
+          });
+          if (!res.ok) {
+            showBanner("phsPaywallBanner", res.error || "Could not verify PayPal payment.", true);
+            return;
+          }
+          applyUnlockedPayload(res);
+        },
+        onError: () => showBanner("phsPaywallBanner", "PayPal checkout cancelled or failed.", true),
+      }).render("#phsPaywallPaypalButtons");
+    }
+
+    updatePaywallSummaryUI();
+  }
+
+  async function checkSavedUnlock() {
+    if (!PAYWALL || !PAYWALL.enabled || !PROJECT_ID) return;
+    let savedToken = "";
+    try {
+      savedToken = window.localStorage.getItem("phs_unlock_" + PROJECT_ID) || "";
+    } catch (_) {}
+    if (!savedToken) return;
+    try {
+      const url = REST_BASE + "paywall/access?project_id=" + PROJECT_ID + "&token=" + encodeURIComponent(savedToken) + "&t=" + Date.now();
+      const res = await fetch(url, { cache: "no-store" });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.ok && json.unlocked) {
+          applyUnlockedPayload(json);
+        } else {
+          try { window.localStorage.removeItem("phs_unlock_" + PROJECT_ID); } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
   async function init() {
-    loadManifest();
+    initPaywall();
+    checkSavedUnlock();
+    if (MANIFEST_URL) {
+      loadManifest(MANIFEST_URL);
+    }
     if (!PROJECT_ID) return;
+    if (!document.getElementById("phsTrackerList") && !document.getElementById("phsContribChart")) return;
     try {
       const res = await fetch(REST_BASE + "summary?project_id=" + PROJECT_ID + "&t=" + Date.now(), { cache: "no-store" });
       if (res.ok) {

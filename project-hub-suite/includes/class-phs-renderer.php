@@ -19,6 +19,7 @@ class PHS_Renderer {
     public static function init(): void {
         add_filter('the_content', [__CLASS__, 'filter_project_content'], 20);
         add_shortcode('project_hub', [__CLASS__, 'render_shortcode']);
+        add_shortcode('project_hub_paywall', [__CLASS__, 'render_paywall_shortcode']);
         add_action('wp_enqueue_scripts', [__CLASS__, 'register_assets']);
     }
 
@@ -65,15 +66,54 @@ class PHS_Renderer {
             return '';
         }
         $post = get_post($pid);
-        if (!$post) {
+        if (!$post || $post->post_type !== PHS_CPT) {
+            return '';
+        }
+        if ($post->post_status !== 'publish' && !current_user_can('read_post', $pid)) {
             return '';
         }
         self::$rendering_portal = true;
-        $content_html = apply_filters('the_content', $post->post_content);
-        return self::render_portal($pid, $content_html);
+        try {
+            $content_html = apply_filters('the_content', $post->post_content);
+            return self::render_portal($pid, $content_html);
+        } finally {
+            self::$rendering_portal = false;
+        }
     }
 
-    private static function enqueue_portal_assets(int $project_id, string $manifest_url): void {
+    public static function render_paywall_shortcode($atts = []): string {
+        $a   = shortcode_atts(['id' => 0], is_array($atts) ? $atts : [], 'project_hub_paywall');
+        $pid = (int) $a['id'];
+        if ($pid <= 0) {
+            $pid = get_the_ID();
+        }
+        if ($pid <= 0 || get_post_type($pid) !== PHS_CPT) {
+            return '';
+        }
+        if (get_post_status($pid) !== 'publish' && !current_user_can('read_post', $pid)) {
+            return '';
+        }
+        $paywall      = PHS_Paywall::get_public_config($pid);
+        $opts         = phs_get_settings();
+        $paypal_ready = trim((string) ($opts['client_id'] ?? '')) !== '' && trim((string) ($opts['client_id'] ?? '')) !== 'YOUR_PAYPAL_CLIENT_ID';
+        $paypal_env   = (($opts['environment'] ?? 'sandbox') === 'live') ? 'live' : 'sandbox';
+
+        self::enqueue_portal_assets($pid, '', $paywall);
+
+        ob_start();
+        ?>
+        <div class="phs-portal phs-portal-compact" data-project-id="<?php echo (int) $pid; ?>">
+          <?php if (!$paywall['enabled']): ?>
+            <div class="phs-banner phs-warn show"><?php esc_html_e('Paywall is not enabled for this project.', 'project-hub-suite'); ?></div>
+          <?php else: ?>
+            <?php self::render_paywall_markup($pid, $paywall, $paypal_ready, $paypal_env); ?>
+          <?php endif; ?>
+        </div>
+        <?php
+        return (string) ob_get_clean();
+    }
+
+    private static function enqueue_portal_assets(int $project_id, string $manifest_url, ?array $paywall = null): void {
         wp_enqueue_style('phs-frontend');
         wp_enqueue_script('phs-chartjs');
 
@@ -90,6 +130,15 @@ class PHS_Renderer {
             wp_enqueue_script('phs-paypal-sdk', $sdk_url, [], null, true);
         }
 
+        if ($paywall === null) {
+            $paywall = PHS_Paywall::get_public_config($project_id);
+        }
+
+        // Never expose manifest_url before unlock when paywall gates the manifest
+        $public_manifest_url = (!empty($paywall['enabled']) && !empty($paywall['gate_manifest']))
+            ? ''
+            : $manifest_url;
+
         wp_enqueue_script('phs-portal');
         wp_localize_script('phs-portal', 'PhsPortalConfig', [
             'projectId'   => $project_id,
@@ -98,8 +147,153 @@ class PHS_Renderer {
             'currency'    => $currency,
             'minAmount'   => (float) ($opts['min_amount'] ?? 1.00),
             'maxAmount'   => (float) ($opts['max_amount'] ?? 10000.00),
-            'manifestUrl' => $manifest_url,
+            'manifestUrl' => $public_manifest_url,
+            'paywall'     => $paywall,
         ]);
+    }
+
+    private static function render_paywall_markup(int $project_id, array $paywall, bool $paypal_ready, string $paypal_env): void {
+        $currency      = esc_html($paywall['currency']);
+        $is_pwyw       = $paywall['mode'] === 'pwyw';
+        $sale_active   = !empty($paywall['sale_active']);
+        $regular_price = (float) $paywall['regular_price'];
+        $eff_price     = (float) $paywall['effective_price'];
+        $eff_min       = (float) $paywall['effective_min_price'];
+        $title         = get_the_title($project_id);
+        ?>
+        <div id="phsPaywallGate" class="phs-card phs-paywall-card">
+          <div class="phs-paywall-head">
+            <span class="phs-lock-pill">&#128274; <?php esc_html_e('Protected Download', 'project-hub-suite'); ?></span>
+            <?php if ($sale_active): ?>
+              <span class="phs-sale-badge"><?php echo esc_html($paywall['sale_label']); ?></span>
+            <?php endif; ?>
+            <?php if ($is_pwyw): ?>
+              <span class="phs-pwyw-badge"><?php esc_html_e('Pay What You Want', 'project-hub-suite'); ?></span>
+            <?php endif; ?>
+          </div>
+
+          <h2><?php echo esc_html($paywall['button_label']); ?> &mdash; <?php echo esc_html($title); ?></h2>
+          <?php if ($paywall['description'] !== ''): ?>
+            <p class="phs-sub"><?php echo nl2br(esc_html($paywall['description'])); ?></p>
+          <?php else: ?>
+            <p class="phs-sub"><?php esc_html_e('Complete checkout or apply a valid discount code to unlock instant download access.', 'project-hub-suite'); ?></p>
+          <?php endif; ?>
+
+          <div class="phs-price-row">
+            <?php if ($sale_active && $regular_price > $eff_price): ?>
+              <span class="phs-price-strike"><?php echo esc_html(number_format($regular_price, 2) . ' ' . $currency); ?></span>
+            <?php endif; ?>
+            <span class="phs-price-current" id="phsPayHeadlinePrice">
+              <?php if ($eff_price <= 0): ?>
+                <?php esc_html_e('FREE', 'project-hub-suite'); ?>
+              <?php else: ?>
+                <?php echo esc_html(number_format($eff_price, 2) . ' ' . $currency); ?>
+              <?php endif; ?>
+            </span>
+            <?php if ($is_pwyw): ?>
+              <span class="phs-price-note">
+                <?php
+                if ($eff_min <= 0) {
+                    esc_html_e('(Suggested — enter $0 or any amount)', 'project-hub-suite');
+                } else {
+                    printf(esc_html__('(Suggested — minimum %s)', 'project-hub-suite'), esc_html(number_format($eff_min, 2) . ' ' . $currency));
+                }
+                ?>
+              </span>
+            <?php endif; ?>
+          </div>
+
+          <?php if ($is_pwyw): ?>
+            <div class="phs-pwyw-box">
+              <div class="phs-preset-row phs-pwyw-presets">
+                <?php
+                $presets = array_unique(array_filter([
+                    $eff_min,
+                    $eff_price,
+                    max($eff_min, round($eff_price * 1.5, 2)),
+                    max($eff_min, round($eff_price * 2, 2)),
+                ], static fn($v) => $v >= $eff_min));
+                sort($presets);
+                if (count($presets) < 2) {
+                    $presets = [$eff_min, max($eff_min + 5, 5), max($eff_min + 10, 10), max($eff_min + 25, 25)];
+                }
+                foreach ($presets as $pamt):
+                    $is_active = abs($pamt - $eff_price) < 0.005;
+                    ?>
+                    <button type="button" class="phs-preset-btn <?php echo $is_active ? 'active' : ''; ?>" data-pwyw-amt="<?php echo esc_attr(number_format((float) $pamt, 2, '.', '')); ?>">
+                      <?php echo $pamt <= 0 ? esc_html__('Free ($0)', 'project-hub-suite') : esc_html(number_format((float) $pamt, 2) . ' ' . $currency); ?>
+                    </button>
+                <?php endforeach; ?>
+              </div>
+              <label class="phs-label" for="phsPayCustomAmount">
+                <?php printf(esc_html__('Name Your Price (%s)', 'project-hub-suite'), $currency); ?>
+              </label>
+              <input id="phsPayCustomAmount" type="number" step="0.01" min="<?php echo esc_attr(number_format($eff_min, 2, '.', '')); ?>" value="<?php echo esc_attr(number_format($eff_price, 2, '.', '')); ?>" />
+            </div>
+          <?php endif; ?>
+
+          <?php if (!empty($paywall['allow_discounts'])): ?>
+            <div class="phs-discount-box">
+              <label class="phs-label" for="phsDiscountInput"><?php esc_html_e('Discount Code', 'project-hub-suite'); ?></label>
+              <div class="phs-discount-row">
+                <input id="phsDiscountInput" type="text" maxlength="64" placeholder="<?php esc_attr_e('Enter promo / discount code', 'project-hub-suite'); ?>" />
+                <button type="button" id="phsApplyDiscountBtn" class="phs-btn"><?php esc_html_e('Apply', 'project-hub-suite'); ?></button>
+              </div>
+              <div id="phsDiscountAppliedWrap" class="phs-discount-pill" style="display:none;">
+                <span id="phsDiscountAppliedText"></span>
+                <button type="button" id="phsRemoveDiscountBtn" class="phs-discount-remove">&times; <?php esc_html_e('Remove', 'project-hub-suite'); ?></button>
+              </div>
+            </div>
+          <?php endif; ?>
+
+          <div class="phs-pay-summary">
+            <div class="phs-pay-summary-row">
+              <span><?php esc_html_e('Subtotal', 'project-hub-suite'); ?></span>
+              <strong id="phsPaySubtotal"><?php echo esc_html(number_format($eff_price, 2) . ' ' . $currency); ?></strong>
+            </div>
+            <div class="phs-pay-summary-row phs-pay-discount-line" id="phsPayDiscountRow" style="display:none;">
+              <span id="phsPayDiscountLabel"><?php esc_html_e('Discount', 'project-hub-suite'); ?></span>
+              <strong id="phsPayDiscountAmt">-0.00</strong>
+            </div>
+            <div class="phs-pay-summary-row phs-pay-total-row">
+              <span><?php esc_html_e('Total Due', 'project-hub-suite'); ?></span>
+              <strong id="phsPayTotal"><?php echo $eff_price <= 0 ? esc_html__('FREE', 'project-hub-suite') : esc_html(number_format($eff_price, 2) . ' ' . $currency); ?></strong>
+            </div>
+          </div>
+
+          <div id="phsPaywallBanner" class="phs-banner"></div>
+
+          <div id="phsPayFreeWrap" style="margin-top:14px; <?php echo $eff_price <= 0 ? '' : 'display:none;'; ?>">
+            <button type="button" id="phsUnlockFreeBtn" class="phs-btn phs-btn-primary" style="width:100%; padding:12px 18px; font-size:1rem;">
+              &#128275; <?php esc_html_e('Unlock Free Download', 'project-hub-suite'); ?>
+            </button>
+          </div>
+
+          <div id="phsPayPaidWrap" style="margin-top:14px; <?php echo $eff_price <= 0 ? 'display:none;' : ''; ?>">
+            <?php if (!$paypal_ready): ?>
+              <div class="phs-banner phs-warn show">
+                <strong>PayPal Setup Required:</strong> Configure PayPal Client ID &amp; Secret under <code>Project Hub &rarr; PayPal &amp; Pay Button</code> in WP Admin.
+              </div>
+            <?php else: ?>
+              <div id="phsPaywallPaypalButtons"></div>
+              <?php if ($paypal_env === 'sandbox'): ?>
+                <div style="font-size:0.78rem; color:var(--phs-amber); text-align:center; margin-top:6px;">PayPal Sandbox Mode Active</div>
+              <?php endif; ?>
+            <?php endif; ?>
+          </div>
+        </div>
+
+        <div id="phsUnlockedBox" class="phs-card phs-unlocked-box" style="display:none; margin-bottom:22px;">
+          <div class="phs-paywall-head">
+            <span class="phs-unlock-pill">&#128275; <?php esc_html_e('Download Unlocked', 'project-hub-suite'); ?></span>
+          </div>
+          <h2><?php esc_html_e('Thank you! Your download is ready.', 'project-hub-suite'); ?></h2>
+          <p class="phs-sub" id="phsUnlockedNote"><?php esc_html_e('Use the download button below to get your files.', 'project-hub-suite'); ?></p>
+          <div class="phs-btn-row" id="phsUnlockedDirectWrap" style="display:none; margin-top:8px;">
+            <a id="phsUnlockedDirectLink" class="phs-btn phs-btn-primary" href="#" rel="noopener"><?php echo esc_html($paywall['download_label']); ?></a>
+          </div>
+        </div>
+        <?php
     }
 
     private static function parse_lines(string $raw, int $cols): array {
@@ -122,17 +316,21 @@ class PHS_Renderer {
     public static function render_portal(int $project_id, string $editor_html = ''): string {
         self::$rendering_portal = true;
 
-        $m            = PHS_CPT::get_project_meta($project_id);
-        $opts         = phs_get_settings();
-        $currency     = strtoupper(trim((string) ($opts['currency'] ?? 'USD')));
-        $paypal_ready = trim((string) ($opts['client_id'] ?? '')) !== '' && trim((string) ($opts['client_id'] ?? '')) !== 'YOUR_PAYPAL_CLIENT_ID';
-        $paypal_env   = (($opts['environment'] ?? 'sandbox') === 'live') ? 'live' : 'sandbox';
-        $has_manifest = $m['manifest_url'] !== '';
-        $capabilities = self::parse_lines($m['capabilities'], 2);
-        $screenshots  = self::parse_lines($m['screenshots'], 3);
-        $title        = get_the_title($project_id);
+        $m              = PHS_CPT::get_project_meta($project_id);
+        $paywall        = PHS_Paywall::get_public_config($project_id);
+        $opts           = phs_get_settings();
+        $currency       = strtoupper(trim((string) ($opts['currency'] ?? 'USD')));
+        $paypal_ready   = trim((string) ($opts['client_id'] ?? '')) !== '' && trim((string) ($opts['client_id'] ?? '')) !== 'YOUR_PAYPAL_CLIENT_ID';
+        $paypal_env     = (($opts['environment'] ?? 'sandbox') === 'live') ? 'live' : 'sandbox';
+        $has_manifest   = $m['manifest_url'] !== '';
+        $pay_enabled    = !empty($paywall['enabled']);
+        $gate_manifest  = $pay_enabled && !empty($paywall['gate_manifest']);
+        $has_downloads  = $has_manifest || $pay_enabled;
+        $capabilities   = self::parse_lines($m['capabilities'], 2);
+        $screenshots    = self::parse_lines($m['screenshots'], 3);
+        $title          = get_the_title($project_id);
 
-        self::enqueue_portal_assets($project_id, $m['manifest_url']);
+        self::enqueue_portal_assets($project_id, $m['manifest_url'], $paywall);
 
         ob_start();
         ?>
@@ -150,8 +348,10 @@ class PHS_Renderer {
             <?php endif; ?>
 
             <div class="phs-hero-links">
-              <?php if ($has_manifest): ?>
-                <button type="button" class="phs-btn phs-btn-primary" data-phs-goto="downloads"><?php esc_html_e('Downloads & Releases', 'project-hub-suite'); ?> &rarr;</button>
+              <?php if ($has_downloads): ?>
+                <button type="button" class="phs-btn phs-btn-primary" data-phs-goto="downloads">
+                  <?php echo $pay_enabled ? esc_html($paywall['button_label']) : esc_html__('Downloads & Releases', 'project-hub-suite'); ?> &rarr;
+                </button>
               <?php endif; ?>
               <button type="button" class="phs-btn" data-phs-goto="tracker"><?php esc_html_e('Issues & Feature Requests', 'project-hub-suite'); ?></button>
               <button type="button" class="phs-btn phs-btn-accent" data-phs-goto="donate"><?php esc_html_e('Donate & Sponsor', 'project-hub-suite'); ?></button>
@@ -167,7 +367,7 @@ class PHS_Renderer {
           <!-- Portal Navigation Tabs -->
           <nav class="phs-tabs" role="tablist">
             <button type="button" class="phs-tab is-active" data-phs-tab="overview" role="tab"><?php esc_html_e('Overview', 'project-hub-suite'); ?></button>
-            <?php if ($has_manifest): ?>
+            <?php if ($has_downloads): ?>
               <button type="button" class="phs-tab" data-phs-tab="downloads" role="tab"><?php esc_html_e('Downloads & Patches', 'project-hub-suite'); ?></button>
             <?php endif; ?>
             <button type="button" class="phs-tab" data-phs-tab="tracker" role="tab">
@@ -253,8 +453,14 @@ class PHS_Renderer {
           </div>
 
           <!-- TAB 2: DOWNLOADS & MANIFEST -->
-          <?php if ($has_manifest): ?>
+          <?php if ($has_downloads): ?>
           <div class="phs-pane" data-phs-pane="downloads">
+            <?php if ($pay_enabled): ?>
+              <?php self::render_paywall_markup($project_id, $paywall, $paypal_ready, $paypal_env); ?>
+            <?php endif; ?>
+
+            <?php if ($has_manifest): ?>
+            <div id="phsManifestWrap" <?php echo $gate_manifest ? 'style="display:none;"' : ''; ?>>
             <div id="phsDlError" class="phs-banner phs-err"></div>
 
             <div class="phs-grid-3">
@@ -306,11 +512,11 @@ class PHS_Renderer {
               <div class="phs-card">
                 <h2><?php esc_html_e('Update Manifest URL', 'project-hub-suite'); ?></h2>
                 <div class="phs-url-box">
-                  <input id="phsManifestInput" type="text" readonly value="<?php echo esc_attr($m['manifest_url']); ?>" />
+                  <input id="phsManifestInput" type="text" readonly value="<?php echo $gate_manifest ? '' : esc_attr($m['manifest_url']); ?>" />
                   <button type="button" id="phsCopyManifest" class="phs-btn"><?php esc_html_e('Copy', 'project-hub-suite'); ?></button>
                 </div>
                 <div class="phs-btn-row">
-                  <a class="phs-btn" href="<?php echo esc_url($m['manifest_url']); ?>" target="_blank" rel="noopener"><?php esc_html_e('View Raw manifest.json', 'project-hub-suite'); ?></a>
+                  <a id="phsManifestRawLink" class="phs-btn" href="<?php echo $gate_manifest ? '#' : esc_url($m['manifest_url']); ?>" target="_blank" rel="noopener"><?php esc_html_e('View Raw manifest.json', 'project-hub-suite'); ?></a>
                 </div>
               </div>
 
@@ -339,6 +545,8 @@ class PHS_Renderer {
                 </table>
               </div>
             </div>
+            </div>
+            <?php endif; ?>
           </div>
           <?php endif; ?>
 
