@@ -293,13 +293,14 @@ class PHS_Downloads {
         }
         $pid = (int) $v['project_id'];
         $src = (string) get_post_meta($pid, '_phs_manifest_url', true);
-        if ($src === '' || !wp_http_validate_url($src)) {
+        if ($src === '' || (!self::local_path_for_url($src) && !wp_http_validate_url($src))) {
             return self::deny(404, 'No release manifest configured.');
         }
 
         $data = self::fetch_manifest($src);
-        if (!is_array($data)) {
-            return self::deny(502, 'Could not load the release manifest.');
+        if (is_wp_error($data)) {
+            $detail = current_user_can('manage_options') ? (' ' . $data->get_error_message()) : '';
+            return self::deny(502, 'Could not load the release manifest.' . $detail);
         }
 
         $map = get_transient('phs_mf_assets_' . $pid);
@@ -317,31 +318,54 @@ class PHS_Downloads {
         return $resp;
     }
 
-    private static function fetch_manifest(string $url): ?array {
+    private static function fetch_manifest(string $url) {
         $key    = 'phs_mf_' . md5($url);
         $cached = get_transient($key);
         if (is_array($cached)) {
             return $cached;
         }
 
-        // wp_safe_remote_get blocks internal/private hosts (SSRF protection for author-supplied URLs)
-        $resp = wp_safe_remote_get($url, [
-            'timeout'             => 15,
-            'redirection'         => 3,
-            'limit_response_size' => self::MAX_MANIFEST,
-            'headers'             => ['Accept' => 'application/json'],
-        ]);
-        if (is_wp_error($resp)) {
-            error_log('[PHS] Manifest fetch failed: ' . $resp->get_error_message());
-            return null;
+        $body  = null;
+        $local = self::local_path_for_url($url);
+        if ($local !== '' && preg_match('/\.json$/i', $local)) {
+            $size = filesize($local);
+            if ($size !== false && $size <= self::MAX_MANIFEST) {
+                $raw = @file_get_contents($local);
+                if (is_string($raw)) {
+                    $body = $raw;
+                }
+            }
         }
-        if ((int) wp_remote_retrieve_response_code($resp) !== 200) {
-            error_log('[PHS] Manifest fetch HTTP ' . (int) wp_remote_retrieve_response_code($resp));
-            return null;
+
+        if ($body === null) {
+            // wp_safe_remote_get blocks internal/private hosts (SSRF protection for author-supplied URLs)
+            $resp = wp_safe_remote_get($url, [
+                'timeout'             => 15,
+                'redirection'         => 5,
+                'limit_response_size' => self::MAX_MANIFEST,
+                'user-agent'          => 'Mozilla/5.0 (compatible; ProjectHubSuite/' . PHS_VERSION . ')',
+                'headers'             => ['Accept' => 'application/json, */*;q=0.8'],
+            ]);
+            if (is_wp_error($resp)) {
+                $msg = $resp->get_error_message();
+                error_log('[PHS] Manifest fetch failed: ' . $msg);
+                return new WP_Error('phs_mf_net', 'Upstream fetch failed: ' . $msg);
+            }
+            $code = (int) wp_remote_retrieve_response_code($resp);
+            if ($code !== 200) {
+                error_log('[PHS] Manifest fetch HTTP ' . $code . ' for ' . $url);
+                return new WP_Error('phs_mf_http', 'Upstream manifest returned HTTP ' . $code . '.');
+            }
+            $body = (string) wp_remote_retrieve_body($resp);
         }
-        $data = json_decode((string) wp_remote_retrieve_body($resp), true);
+
+        // Strip UTF-8 BOM if present (common on Windows-generated JSON files)
+        $body = preg_replace('/^\xEF\xBB\xBF/', '', $body) ?? $body;
+        $data = json_decode($body, true);
         if (!is_array($data)) {
-            return null;
+            $jerr = function_exists('json_last_error_msg') ? json_last_error_msg() : 'invalid JSON';
+            error_log('[PHS] Manifest JSON parse error: ' . $jerr);
+            return new WP_Error('phs_mf_json', 'Upstream manifest is not valid JSON (' . $jerr . ').');
         }
         set_transient($key, $data, self::MANIFEST_TTL);
         return $data;

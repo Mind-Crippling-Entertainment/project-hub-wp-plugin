@@ -273,7 +273,14 @@
         fetchOpts.headers = { "X-WP-Nonce": cfg.nonce };
       }
       const res = await fetch(targetUrl + sep + "t=" + Date.now(), fetchOpts);
-      if (!res.ok) throw new Error("HTTP " + res.status);
+      if (!res.ok) {
+        let detail = "HTTP " + res.status;
+        try {
+          const errJson = await res.json();
+          if (errJson && errJson.error) detail += " — " + errJson.error;
+        } catch (_) {}
+        throw new Error(detail);
+      }
       const m = await res.json();
       const ver = m.latest_version ? "v" + m.latest_version : "Latest";
       const pill = document.getElementById("phsVersionPill");
