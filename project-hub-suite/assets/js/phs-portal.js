@@ -268,7 +268,11 @@
     if (!targetUrl) return;
     try {
       const sep = targetUrl.includes("?") ? "&" : "?";
-      const res = await fetch(targetUrl + sep + "t=" + Date.now(), { cache: "no-store" });
+      const fetchOpts = { cache: "no-store" };
+      if (REST_BASE && targetUrl.startsWith(REST_BASE) && cfg.nonce) {
+        fetchOpts.headers = { "X-WP-Nonce": cfg.nonce };
+      }
+      const res = await fetch(targetUrl + sep + "t=" + Date.now(), fetchOpts);
       if (!res.ok) throw new Error("HTTP " + res.status);
       const m = await res.json();
       const ver = m.latest_version ? "v" + m.latest_version : "Latest";

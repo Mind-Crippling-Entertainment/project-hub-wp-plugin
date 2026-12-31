@@ -104,15 +104,20 @@ class PHS_Downloads {
     }
 
     public static function signed_url(string $route, int $pid, array $unlock, string $asset): string {
-        $uid = (int) $unlock['id'];
-        $exp = self::link_expiry($unlock['expires_at'] ?? null);
-        return add_query_arg([
-            'p' => $pid,
-            'u' => $uid,
-            'a' => $asset,
-            'e' => $exp,
-            's' => self::sign($route, $pid, $uid, $asset, $exp),
-        ], rest_url('project-hub/v1/' . $route));
+        $uid  = (int) $unlock['id'];
+        $exp  = self::link_expiry($unlock['expires_at'] ?? null);
+        $args = [
+            'project_id' => $pid,
+            'unlock_id'  => $uid,
+            'asset'      => $asset,
+            'exp'        => $exp,
+            'sig'        => self::sign($route, $pid, $uid, $asset, $exp),
+        ];
+        // Allow logged-in admins/editors to preview non-published (draft/private) projects via direct links
+        if (get_post_status($pid) !== 'publish' && is_user_logged_in()) {
+            $args['_wpnonce'] = wp_create_nonce('wp_rest');
+        }
+        return add_query_arg($args, rest_url('project-hub/v1/' . $route));
     }
 
     /**
@@ -131,11 +136,11 @@ class PHS_Downloads {
     }
 
     private static function verify_request(WP_REST_Request $req, string $route): ?array {
-        $pid   = (int) $req->get_param('p');
-        $uid   = (int) $req->get_param('u');
-        $asset = (string) $req->get_param('a');
-        $exp   = (int) $req->get_param('e');
-        $sig   = strtolower((string) $req->get_param('s'));
+        $pid   = (int) $req->get_param('project_id');
+        $uid   = (int) $req->get_param('unlock_id');
+        $asset = (string) $req->get_param('asset');
+        $exp   = (int) $req->get_param('exp');
+        $sig   = strtolower((string) $req->get_param('sig'));
 
         if ($pid <= 0 || $uid <= 0 || $exp < time()) {
             return null;
