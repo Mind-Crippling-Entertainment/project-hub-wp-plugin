@@ -68,8 +68,12 @@ class PHS_Admin {
         if (!current_user_can('manage_options')) {
             wp_die('Permission denied.');
         }
-        $prev      = phs_get_settings();
-        $newSecret = sanitize_text_field(wp_unslash($_POST['client_secret'] ?? ''));
+        $raw_saved  = get_option(PHS_OPTION_SETTINGS, []);
+        if (!is_array($raw_saved)) {
+            $raw_saved = [];
+        }
+        $const_sec  = defined('PHS_PAYPAL_CLIENT_SECRET') && is_string(PHS_PAYPAL_CLIENT_SECRET) && PHS_PAYPAL_CLIENT_SECRET !== '';
+        $newSecret  = sanitize_text_field(wp_unslash($_POST['client_secret'] ?? ''));
 
         $btn_color = sanitize_text_field(wp_unslash($_POST['pay_button_color'] ?? 'gold'));
         if (!in_array($btn_color, ['gold', 'blue', 'silver', 'white', 'black'], true)) {
@@ -85,10 +89,16 @@ class PHS_Admin {
             $currency_clean = 'USD';
         }
 
+        // Never persist the wp-config.php constant into wp_options
+        $stored_secret = $const_sec
+            ? ''
+            : ($newSecret !== '' ? $newSecret : (string) ($raw_saved['client_secret'] ?? ''));
+
         $opts = [
             'environment'             => (($_POST['environment'] ?? 'sandbox') === 'live') ? 'live' : 'sandbox',
             'client_id'               => sanitize_text_field(wp_unslash($_POST['client_id'] ?? '')),
-            'client_secret'           => $newSecret !== '' ? $newSecret : (string) ($prev['client_secret'] ?? ''),
+            'client_secret'           => $stored_secret,
+            'webhook_id'              => sanitize_text_field(wp_unslash($_POST['webhook_id'] ?? '')),
             'currency'                => $currency_clean,
             'min_amount'              => max(1.00, (float) ($_POST['min_amount'] ?? 1.00)),
             'max_amount'              => max(10.00, (float) ($_POST['max_amount'] ?? 10000.00)),
@@ -464,7 +474,9 @@ class PHS_Admin {
                       <?php endif; ?>
                     </td>
                     <td>
-                      <?php if (empty($u['expires_at'])): ?>
+                      <?php if (!empty($u['revoked_at'])): ?>
+                        <span class="phs-pill-bug"><?php esc_html_e('Revoked', 'project-hub-suite'); ?></span>
+                      <?php elseif (empty($u['expires_at'])): ?>
                         <span class="phs-pill-free"><?php esc_html_e('Lifetime', 'project-hub-suite'); ?></span>
                       <?php else: ?>
                         <?php echo esc_html((string) $u['expires_at']); ?>
@@ -603,9 +615,9 @@ class PHS_Admin {
 
               <div class="phs-form-grid">
                 <div>
-                  <label for="phs_disc_code"><strong><?php esc_html_e('Code', 'project-hub-suite'); ?></strong></label>
-                  <input id="phs_disc_code" name="code" type="text" required maxlength="64" style="width:100%; text-transform:uppercase;"
-                         value="<?php echo $editing ? esc_attr((string) $editing['code']) : ''; ?>" placeholder="e.g. LAUNCH50 or VIPFREE" />
+                  <label for="phs_disc_code"><strong><?php esc_html_e('Code (min 8 chars)', 'project-hub-suite'); ?></strong></label>
+                  <input id="phs_disc_code" name="code" type="text" required minlength="8" maxlength="64" style="width:100%; text-transform:uppercase;"
+                         value="<?php echo $editing ? esc_attr((string) $editing['code']) : ''; ?>" placeholder="e.g. LAUNCH2026 or VIPFREE99" />
                 </div>
 
                 <div>
@@ -796,6 +808,20 @@ class PHS_Admin {
                     <input id="phs_sec" name="client_secret" type="password" class="regular-text" value="" placeholder="<?php echo $opts['client_secret'] !== '' ? '•••••••• (saved — leave blank to keep)' : 'Enter PayPal Client Secret'; ?>" autocomplete="new-password" />
                     <p class="description"><?php esc_html_e('Tip: You can also define PHS_PAYPAL_CLIENT_SECRET in wp-config.php to avoid storing the secret in the database.', 'project-hub-suite'); ?></p>
                   <?php endif; ?>
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><label for="phs_wh_id"><?php esc_html_e('PayPal Webhook ID', 'project-hub-suite'); ?></label></th>
+                <td>
+                  <input id="phs_wh_id" name="webhook_id" type="text" class="regular-text" value="<?php echo esc_attr((string) ($opts['webhook_id'] ?? '')); ?>" placeholder="e.g. 5B824912AB123456C" />
+                  <p class="description">
+                    <?php
+                    printf(
+                        esc_html__('Optional. Register %s in your PayPal app (subscribe to PAYMENT.CAPTURE.REFUNDED, PAYMENT.CAPTURE.REVERSED, PAYMENT.CAPTURE.COMPLETED) to automatically revoke download access on refunds or chargebacks.', 'project-hub-suite'),
+                        '<code>' . esc_html(rest_url('project-hub/v1/paypal-webhook')) . '</code>'
+                    );
+                    ?>
+                  </p>
                 </td>
               </tr>
               <tr>

@@ -134,15 +134,20 @@ class PHS_Database {
                 buyer_email VARCHAR(120) NOT NULL DEFAULT '',
                 buyer_name VARCHAR(64) NOT NULL DEFAULT '',
                 expires_at DATETIME DEFAULT NULL,
+                revoked_at DATETIME DEFAULT NULL,
                 created_at DATETIME NOT NULL,
                 PRIMARY KEY (id),
                 UNIQUE KEY uniq_token (unlock_token),
                 KEY idx_project (project_id),
-                KEY idx_order (paypal_order_id)
+                KEY idx_order (paypal_order_id),
+                KEY idx_capture (paypal_capture_id)
             ) {$charset};
         ";
 
         dbDelta($sql);
+        if (class_exists('PHS_Downloads')) {
+            PHS_Downloads::ensure_protected_dir();
+        }
         update_option('phs_db_version', PHS_VERSION);
     }
 
@@ -152,12 +157,24 @@ class PHS_Database {
         }
     }
 
+    public static function client_ip_bucket(): string {
+        $ip     = trim((string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'));
+        $packed = @inet_pton($ip);
+        if ($packed !== false && strlen($packed) === 16) {
+            // Bucket IPv6 addresses by /64 prefix to prevent trivial rate-limit and vote-stuffing bypasses
+            $masked = @inet_ntop(substr($packed, 0, 8) . str_repeat("\0", 8));
+            if (is_string($masked) && $masked !== '') {
+                return $masked . '/64';
+            }
+        }
+        return $ip !== '' ? $ip : '0.0.0.0';
+    }
+
     public static function voter_hash(): string {
         if (is_user_logged_in()) {
             return hash('sha256', 'u_' . get_current_user_id() . '|phs_v1|' . wp_salt('auth'));
         }
-        $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
-        return hash('sha256', $ip . '|phs_v1|' . wp_salt('auth'));
+        return hash('sha256', self::client_ip_bucket() . '|phs_v1|' . wp_salt('auth'));
     }
 
     public static function record_donation(array $row): bool {
@@ -277,20 +294,16 @@ class PHS_Database {
             return ['voted' => false, 'reason' => 'not_found'];
         }
 
-        $exists = $wpdb->get_var($wpdb->prepare(
-            "SELECT 1 FROM {$t_vot} WHERE item_id = %d AND voter_hash = %s",
+        $inserted = $wpdb->query($wpdb->prepare(
+            "INSERT IGNORE INTO {$t_vot} (item_id, voter_hash, created_at) VALUES (%d, %s, %s)",
             $item_id,
-            $hash
+            $hash,
+            current_time('mysql', true)
         ));
-        if ($exists) {
+        if ((int) $inserted !== 1) {
             return ['voted' => false, 'reason' => 'already_voted'];
         }
 
-        $wpdb->insert($t_vot, [
-            'item_id'    => $item_id,
-            'voter_hash' => $hash,
-            'created_at' => current_time('mysql', true),
-        ]);
         $wpdb->query($wpdb->prepare(
             "UPDATE {$t_trk} SET votes = votes + 1 WHERE id = %d",
             $item_id
@@ -554,8 +567,8 @@ class PHS_Database {
 
         $id   = (int) ($data['id'] ?? 0);
         $code = self::normalize_code((string) ($data['code'] ?? ''));
-        if ($code === '' || strlen($code) < 2) {
-            return new WP_Error('invalid_code', 'Discount code must be at least 2 alphanumeric characters.');
+        if ($code === '' || strlen($code) < 8) {
+            return new WP_Error('invalid_code', 'Discount code must be at least 8 alphanumeric characters.');
         }
 
         $type = (string) ($data['discount_type'] ?? 'percent');
@@ -753,6 +766,7 @@ class PHS_Database {
             "SELECT * FROM {$t_unl}
              WHERE project_id = %d
                AND unlock_token = %s
+               AND revoked_at IS NULL
                AND (expires_at IS NULL OR expires_at > %s)",
             $project_id,
             $token,
@@ -760,6 +774,46 @@ class PHS_Database {
         ), ARRAY_A);
 
         return is_array($row) ? $row : null;
+    }
+
+    public static function get_valid_unlock_by_id(int $project_id, int $unlock_id): ?array {
+        global $wpdb;
+        if ($project_id <= 0 || $unlock_id <= 0) {
+            return null;
+        }
+        $t_unl = self::unlocks_table();
+        $now   = current_time('mysql', true);
+
+        $row = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM {$t_unl}
+             WHERE id = %d
+               AND project_id = %d
+               AND revoked_at IS NULL
+               AND (expires_at IS NULL OR expires_at > %s)",
+            $unlock_id,
+            $project_id,
+            $now
+        ), ARRAY_A);
+
+        return is_array($row) ? $row : null;
+    }
+
+    public static function revoke_unlock_by_capture_id(string $capture_id): int {
+        global $wpdb;
+        $capture_id = trim($capture_id);
+        if ($capture_id === '') {
+            return 0;
+        }
+        $t_unl = self::unlocks_table();
+        $now   = current_time('mysql', true);
+        return (int) $wpdb->query($wpdb->prepare(
+            "UPDATE {$t_unl}
+             SET revoked_at = %s
+             WHERE paypal_capture_id = %s
+               AND revoked_at IS NULL",
+            $now,
+            $capture_id
+        ));
     }
 
     public static function get_project_unlocks_admin(int $project_id): array {

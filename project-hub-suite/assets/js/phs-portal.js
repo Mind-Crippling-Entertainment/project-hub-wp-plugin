@@ -898,6 +898,7 @@
     }
 
     const ppContainer = document.getElementById("phsPaywallPaypalButtons");
+    let lastPaywallClaimSecret = "";
     if (window.paypal && ppContainer) {
       window.paypal.Buttons({
         style: {
@@ -921,12 +922,14 @@
             showBanner("phsPaywallBanner", res.error || "Could not start PayPal checkout.", true);
             throw new Error(res.error || "create-order failed");
           }
+          lastPaywallClaimSecret = res.claim_secret || "";
           return res.order_id;
         },
         onApprove: async (data) => {
           const res = await apiPost("paywall/capture-order", {
             project_id: PROJECT_ID,
             order_id: data.orderID,
+            claim_secret: lastPaywallClaimSecret,
           });
           if (!res.ok) {
             showBanner("phsPaywallBanner", res.error || "Could not verify PayPal payment.", true);
@@ -949,15 +952,14 @@
     } catch (_) {}
     if (!savedToken) return;
     try {
-      const url = REST_BASE + "paywall/access?project_id=" + PROJECT_ID + "&token=" + encodeURIComponent(savedToken) + "&t=" + Date.now();
-      const res = await fetch(url, { cache: "no-store", headers: { "X-WP-Nonce": cfg.nonce || "" } });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.ok && json.unlocked) {
-          applyUnlockedPayload(json);
-        } else {
-          try { window.localStorage.removeItem("phs_unlock_" + PROJECT_ID); } catch (_) {}
-        }
+      const json = await apiPost("paywall/access", {
+        project_id: PROJECT_ID,
+        token: savedToken,
+      });
+      if (json && json.ok && json.unlocked) {
+        applyUnlockedPayload(json);
+      } else {
+        try { window.localStorage.removeItem("phs_unlock_" + PROJECT_ID); } catch (_) {}
       }
     } catch (_) {}
   }

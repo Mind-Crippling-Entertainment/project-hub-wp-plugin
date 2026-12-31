@@ -327,25 +327,23 @@ class PHS_Paywall {
                 return ['ok' => false, 'error' => 'Discount codes are not accepted for this download.'];
             }
             $row = PHS_Database::get_discount_code_by_code($raw_code);
-            if (!$row) {
-                return ['ok' => false, 'error' => 'Invalid discount code.'];
-            }
-            if (((int) $row['is_active']) !== 1) {
-                return ['ok' => false, 'error' => 'This discount code is no longer active.'];
+            $invalid_code_err = ['ok' => false, 'error' => 'Invalid or unavailable discount code.'];
+            if (!$row || ((int) $row['is_active']) !== 1) {
+                return $invalid_code_err;
             }
             $code_pid = (int) $row['project_id'];
             if ($code_pid > 0 && $code_pid !== $project_id) {
-                return ['ok' => false, 'error' => 'This discount code is not valid for this project.'];
+                return $invalid_code_err;
             }
             $max_uses   = (int) $row['max_uses'];
             $used_count = (int) $row['used_count'];
             if ($max_uses > 0 && $used_count >= $max_uses) {
-                return ['ok' => false, 'error' => 'This discount code has reached its maximum number of uses.'];
+                return $invalid_code_err;
             }
             if (!empty($row['expires_at'])) {
                 $exp_ts = strtotime((string) $row['expires_at'] . ' UTC');
                 if ($exp_ts !== false && time() > $exp_ts) {
-                    return ['ok' => false, 'error' => 'This discount code has expired.'];
+                    return $invalid_code_err;
                 }
             }
 
@@ -393,18 +391,26 @@ class PHS_Paywall {
 
     /**
      * Build the unlocked download payload returned ONLY after verified payment or free redemption.
+     * Uses short-lived HMAC-signed proxy URLs so raw file/manifest locations are never exposed.
      */
-    public static function build_unlock_payload(int $project_id, string $token, ?string $expires_at = null): array {
-        $cfg          = self::get_config($project_id);
-        $manifest_url = (string) get_post_meta($project_id, '_phs_manifest_url', true);
-        $permalink    = get_permalink($project_id);
+    public static function build_unlock_payload(int $project_id, string $token, ?string $expires_at = null, ?array $unlock_row = null): array {
+        $cfg       = self::get_config($project_id);
+        $permalink = get_permalink($project_id);
+
+        if ($unlock_row === null) {
+            $unlock_row = PHS_Database::get_valid_unlock($project_id, $token);
+        }
+
+        $links = ($unlock_row && class_exists('PHS_Downloads'))
+            ? PHS_Downloads::build_links($project_id, $unlock_row, $cfg)
+            : ['download_url' => '', 'manifest_url' => ''];
 
         return [
             'unlocked'       => true,
             'unlock_token'   => $token,
-            'download_url'   => $cfg['download_url'],
+            'download_url'   => $links['download_url'],
             'download_label' => $cfg['download_label'],
-            'manifest_url'   => ($cfg['gate_manifest'] && $manifest_url !== '') ? $manifest_url : '',
+            'manifest_url'   => $links['manifest_url'],
             'project_url'    => $permalink ? add_query_arg('tab', 'downloads', $permalink) : '',
             'expires_at'     => $expires_at ? gmdate('c', strtotime($expires_at . ' UTC') ?: time()) : null,
         ];

@@ -1,0 +1,1181 @@
+diff --git a/project-hub-suite/assets/js/phs-portal.js b/project-hub-suite/assets/js/phs-portal.js
+index 75d3de8..14f4327 100644
+--- a/project-hub-suite/assets/js/phs-portal.js
++++ b/project-hub-suite/assets/js/phs-portal.js
+@@ -898,6 +898,7 @@
+     }
+ 
+     const ppContainer = document.getElementById("phsPaywallPaypalButtons");
++    let lastPaywallClaimSecret = "";
+     if (window.paypal && ppContainer) {
+       window.paypal.Buttons({
+         style: {
+@@ -921,12 +922,14 @@
+             showBanner("phsPaywallBanner", res.error || "Could not start PayPal checkout.", true);
+             throw new Error(res.error || "create-order failed");
+           }
++          lastPaywallClaimSecret = res.claim_secret || "";
+           return res.order_id;
+         },
+         onApprove: async (data) => {
+           const res = await apiPost("paywall/capture-order", {
+             project_id: PROJECT_ID,
+             order_id: data.orderID,
++            claim_secret: lastPaywallClaimSecret,
+           });
+           if (!res.ok) {
+             showBanner("phsPaywallBanner", res.error || "Could not verify PayPal payment.", true);
+@@ -949,15 +952,14 @@
+     } catch (_) {}
+     if (!savedToken) return;
+     try {
+-      const url = REST_BASE + "paywall/access?project_id=" + PROJECT_ID + "&token=" + encodeURIComponent(savedToken) + "&t=" + Date.now();
+-      const res = await fetch(url, { cache: "no-store", headers: { "X-WP-Nonce": cfg.nonce || "" } });
+-      if (res.ok) {
+-        const json = await res.json();
+-        if (json.ok && json.unlocked) {
+-          applyUnlockedPayload(json);
+-        } else {
+-          try { window.localStorage.removeItem("phs_unlock_" + PROJECT_ID); } catch (_) {}
+-        }
++      const json = await apiPost("paywall/access", {
++        project_id: PROJECT_ID,
++        token: savedToken,
++      });
++      if (json && json.ok && json.unlocked) {
++        applyUnlockedPayload(json);
++      } else {
++        try { window.localStorage.removeItem("phs_unlock_" + PROJECT_ID); } catch (_) {}
+       }
+     } catch (_) {}
+   }
+diff --git a/project-hub-suite/includes/class-phs-admin.php b/project-hub-suite/includes/class-phs-admin.php
+index 257b154..e86cd2a 100644
+--- a/project-hub-suite/includes/class-phs-admin.php
++++ b/project-hub-suite/includes/class-phs-admin.php
+@@ -68,8 +68,12 @@ class PHS_Admin {
+         if (!current_user_can('manage_options')) {
+             wp_die('Permission denied.');
+         }
+-        $prev      = phs_get_settings();
+-        $newSecret = sanitize_text_field(wp_unslash($_POST['client_secret'] ?? ''));
++        $raw_saved  = get_option(PHS_OPTION_SETTINGS, []);
++        if (!is_array($raw_saved)) {
++            $raw_saved = [];
++        }
++        $const_sec  = defined('PHS_PAYPAL_CLIENT_SECRET') && is_string(PHS_PAYPAL_CLIENT_SECRET) && PHS_PAYPAL_CLIENT_SECRET !== '';
++        $newSecret  = sanitize_text_field(wp_unslash($_POST['client_secret'] ?? ''));
+ 
+         $btn_color = sanitize_text_field(wp_unslash($_POST['pay_button_color'] ?? 'gold'));
+         if (!in_array($btn_color, ['gold', 'blue', 'silver', 'white', 'black'], true)) {
+@@ -85,10 +89,16 @@ class PHS_Admin {
+             $currency_clean = 'USD';
+         }
+ 
++        // Never persist the wp-config.php constant into wp_options
++        $stored_secret = $const_sec
++            ? ''
++            : ($newSecret !== '' ? $newSecret : (string) ($raw_saved['client_secret'] ?? ''));
++
+         $opts = [
+             'environment'             => (($_POST['environment'] ?? 'sandbox') === 'live') ? 'live' : 'sandbox',
+             'client_id'               => sanitize_text_field(wp_unslash($_POST['client_id'] ?? '')),
+-            'client_secret'           => $newSecret !== '' ? $newSecret : (string) ($prev['client_secret'] ?? ''),
++            'client_secret'           => $stored_secret,
++            'webhook_id'              => sanitize_text_field(wp_unslash($_POST['webhook_id'] ?? '')),
+             'currency'                => $currency_clean,
+             'min_amount'              => max(1.00, (float) ($_POST['min_amount'] ?? 1.00)),
+             'max_amount'              => max(10.00, (float) ($_POST['max_amount'] ?? 10000.00)),
+@@ -464,7 +474,9 @@ class PHS_Admin {
+                       <?php endif; ?>
+                     </td>
+                     <td>
+-                      <?php if (empty($u['expires_at'])): ?>
++                      <?php if (!empty($u['revoked_at'])): ?>
++                        <span class="phs-pill-bug"><?php esc_html_e('Revoked', 'project-hub-suite'); ?></span>
++                      <?php elseif (empty($u['expires_at'])): ?>
+                         <span class="phs-pill-free"><?php esc_html_e('Lifetime', 'project-hub-suite'); ?></span>
+                       <?php else: ?>
+                         <?php echo esc_html((string) $u['expires_at']); ?>
+@@ -603,9 +615,9 @@ class PHS_Admin {
+ 
+               <div class="phs-form-grid">
+                 <div>
+-                  <label for="phs_disc_code"><strong><?php esc_html_e('Code', 'project-hub-suite'); ?></strong></label>
+-                  <input id="phs_disc_code" name="code" type="text" required maxlength="64" style="width:100%; text-transform:uppercase;"
+-                         value="<?php echo $editing ? esc_attr((string) $editing['code']) : ''; ?>" placeholder="e.g. LAUNCH50 or VIPFREE" />
++                  <label for="phs_disc_code"><strong><?php esc_html_e('Code (min 8 chars)', 'project-hub-suite'); ?></strong></label>
++                  <input id="phs_disc_code" name="code" type="text" required minlength="8" maxlength="64" style="width:100%; text-transform:uppercase;"
++                         value="<?php echo $editing ? esc_attr((string) $editing['code']) : ''; ?>" placeholder="e.g. LAUNCH2026 or VIPFREE99" />
+                 </div>
+ 
+                 <div>
+@@ -798,6 +810,20 @@ class PHS_Admin {
+                   <?php endif; ?>
+                 </td>
+               </tr>
++              <tr>
++                <th scope="row"><label for="phs_wh_id"><?php esc_html_e('PayPal Webhook ID', 'project-hub-suite'); ?></label></th>
++                <td>
++                  <input id="phs_wh_id" name="webhook_id" type="text" class="regular-text" value="<?php echo esc_attr((string) ($opts['webhook_id'] ?? '')); ?>" placeholder="e.g. 5B824912AB123456C" />
++                  <p class="description">
++                    <?php
++                    printf(
++                        esc_html__('Optional. Register %s in your PayPal app (subscribe to PAYMENT.CAPTURE.REFUNDED, PAYMENT.CAPTURE.REVERSED, PAYMENT.CAPTURE.COMPLETED) to automatically revoke download access on refunds or chargebacks.', 'project-hub-suite'),
++                        '<code>' . esc_html(rest_url('project-hub/v1/paypal-webhook')) . '</code>'
++                    );
++                    ?>
++                  </p>
++                </td>
++              </tr>
+               <tr>
+                 <th scope="row"><label for="phs_cur">Currency (ISO-4217)</label></th>
+                 <td><input id="phs_cur" name="currency" type="text" class="small-text" maxlength="3" value="<?php echo esc_attr($opts['currency']); ?>" /></td>
+diff --git a/project-hub-suite/includes/class-phs-database.php b/project-hub-suite/includes/class-phs-database.php
+index b4dbf92..cd9d5c0 100644
+--- a/project-hub-suite/includes/class-phs-database.php
++++ b/project-hub-suite/includes/class-phs-database.php
+@@ -134,15 +134,20 @@ class PHS_Database {
+                 buyer_email VARCHAR(120) NOT NULL DEFAULT '',
+                 buyer_name VARCHAR(64) NOT NULL DEFAULT '',
+                 expires_at DATETIME DEFAULT NULL,
++                revoked_at DATETIME DEFAULT NULL,
+                 created_at DATETIME NOT NULL,
+                 PRIMARY KEY (id),
+                 UNIQUE KEY uniq_token (unlock_token),
+                 KEY idx_project (project_id),
+-                KEY idx_order (paypal_order_id)
++                KEY idx_order (paypal_order_id),
++                KEY idx_capture (paypal_capture_id)
+             ) {$charset};
+         ";
+ 
+         dbDelta($sql);
++        if (class_exists('PHS_Downloads')) {
++            PHS_Downloads::ensure_protected_dir();
++        }
+         update_option('phs_db_version', PHS_VERSION);
+     }
+ 
+@@ -152,12 +157,24 @@ class PHS_Database {
+         }
+     }
+ 
++    public static function client_ip_bucket(): string {
++        $ip     = trim((string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'));
++        $packed = @inet_pton($ip);
++        if ($packed !== false && strlen($packed) === 16) {
++            // Bucket IPv6 addresses by /64 prefix to prevent trivial rate-limit and vote-stuffing bypasses
++            $masked = @inet_ntop(substr($packed, 0, 8) . str_repeat("\0", 8));
++            if (is_string($masked) && $masked !== '') {
++                return $masked . '/64';
++            }
++        }
++        return $ip !== '' ? $ip : '0.0.0.0';
++    }
++
+     public static function voter_hash(): string {
+         if (is_user_logged_in()) {
+             return hash('sha256', 'u_' . get_current_user_id() . '|phs_v1|' . wp_salt('auth'));
+         }
+-        $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+-        return hash('sha256', $ip . '|phs_v1|' . wp_salt('auth'));
++        return hash('sha256', self::client_ip_bucket() . '|phs_v1|' . wp_salt('auth'));
+     }
+ 
+     public static function record_donation(array $row): bool {
+@@ -277,20 +294,16 @@ class PHS_Database {
+             return ['voted' => false, 'reason' => 'not_found'];
+         }
+ 
+-        $exists = $wpdb->get_var($wpdb->prepare(
+-            "SELECT 1 FROM {$t_vot} WHERE item_id = %d AND voter_hash = %s",
++        $inserted = $wpdb->query($wpdb->prepare(
++            "INSERT IGNORE INTO {$t_vot} (item_id, voter_hash, created_at) VALUES (%d, %s, %s)",
+             $item_id,
+-            $hash
++            $hash,
++            current_time('mysql', true)
+         ));
+-        if ($exists) {
++        if ((int) $inserted !== 1) {
+             return ['voted' => false, 'reason' => 'already_voted'];
+         }
+ 
+-        $wpdb->insert($t_vot, [
+-            'item_id'    => $item_id,
+-            'voter_hash' => $hash,
+-            'created_at' => current_time('mysql', true),
+-        ]);
+         $wpdb->query($wpdb->prepare(
+             "UPDATE {$t_trk} SET votes = votes + 1 WHERE id = %d",
+             $item_id
+@@ -554,8 +567,8 @@ class PHS_Database {
+ 
+         $id   = (int) ($data['id'] ?? 0);
+         $code = self::normalize_code((string) ($data['code'] ?? ''));
+-        if ($code === '' || strlen($code) < 2) {
+-            return new WP_Error('invalid_code', 'Discount code must be at least 2 alphanumeric characters.');
++        if ($code === '' || strlen($code) < 8) {
++            return new WP_Error('invalid_code', 'Discount code must be at least 8 alphanumeric characters.');
+         }
+ 
+         $type = (string) ($data['discount_type'] ?? 'percent');
+@@ -753,6 +766,7 @@ class PHS_Database {
+             "SELECT * FROM {$t_unl}
+              WHERE project_id = %d
+                AND unlock_token = %s
++               AND revoked_at IS NULL
+                AND (expires_at IS NULL OR expires_at > %s)",
+             $project_id,
+             $token,
+@@ -762,6 +776,46 @@ class PHS_Database {
+         return is_array($row) ? $row : null;
+     }
+ 
++    public static function get_valid_unlock_by_id(int $project_id, int $unlock_id): ?array {
++        global $wpdb;
++        if ($project_id <= 0 || $unlock_id <= 0) {
++            return null;
++        }
++        $t_unl = self::unlocks_table();
++        $now   = current_time('mysql', true);
++
++        $row = $wpdb->get_row($wpdb->prepare(
++            "SELECT * FROM {$t_unl}
++             WHERE id = %d
++               AND project_id = %d
++               AND revoked_at IS NULL
++               AND (expires_at IS NULL OR expires_at > %s)",
++            $unlock_id,
++            $project_id,
++            $now
++        ), ARRAY_A);
++
++        return is_array($row) ? $row : null;
++    }
++
++    public static function revoke_unlock_by_capture_id(string $capture_id): int {
++        global $wpdb;
++        $capture_id = trim($capture_id);
++        if ($capture_id === '') {
++            return 0;
++        }
++        $t_unl = self::unlocks_table();
++        $now   = current_time('mysql', true);
++        return (int) $wpdb->query($wpdb->prepare(
++            "UPDATE {$t_unl}
++             SET revoked_at = %s
++             WHERE paypal_capture_id = %s
++               AND revoked_at IS NULL",
++            $now,
++            $capture_id
++        ));
++    }
++
+     public static function get_project_unlocks_admin(int $project_id): array {
+         global $wpdb;
+         $t_unl = self::unlocks_table();
+diff --git new/project-hub-suite/includes/class-phs-downloads.php new/project-hub-suite/includes/class-phs-downloads.php
+new file mode 100644
+index 0000000..598e220
+--- /dev/null
++++ b/project-hub-suite/includes/class-phs-downloads.php
+@@ -0,0 +1,397 @@
++<?php
++/**
++ * Signed, short-lived download links and gated manifest proxy for paywalled projects.
++ *
++ * The real download / manifest URLs are never sent to the browser. Unlocked visitors receive
++ * HMAC-signed links to /wp-json/project-hub/v1/download and /manifest that expire after a few
++ * hours and are re-validated against the unlock record on every request (so expired, refunded
++ * or revoked unlocks stop working).
++ *
++ * Files stored inside the WordPress uploads directory (recommended: uploads/phs-protected/, which is
++ * created with a deny-all .htaccess) are streamed through PHP so their location is never revealed.
++ * Remote files (CDN, R2, S3, GitHub, ...) are 302-redirected; use the `phs_download_redirect_url`
++ * filter to return a presigned, short-lived URL for those.
++ *
++ * @package PHS
++ */
++
++if (!defined('ABSPATH')) {
++    exit;
++}
++
++class PHS_Downloads {
++
++    private const LINK_TTL     = 21600;   // Signed link lifetime: 6 hours
++    private const MANIFEST_TTL = 300;     // Upstream manifest cache: 5 minutes
++    private const ASSET_TTL    = 43200;   // Manifest asset map lifetime (must exceed LINK_TTL)
++    private const MAX_MANIFEST = 2097152; // 2 MB upstream manifest size cap
++    private const MAX_ASSETS   = 2000;
++    private const URL_KEYS     = ['installer_download_url', 'full_download_url', 'portable_download_url', 'download_url', 'url', 'file'];
++
++    public static function init(): void {
++        add_action('rest_api_init', [__CLASS__, 'register_routes']);
++    }
++
++    public static function register_routes(): void {
++        $ns = 'project-hub/v1';
++
++        register_rest_route($ns, '/download', [
++            'methods'             => 'GET',
++            'permission_callback' => '__return_true',
++            'callback'            => [__CLASS__, 'handle_download'],
++        ]);
++
++        register_rest_route($ns, '/manifest', [
++            'methods'             => 'GET',
++            'permission_callback' => '__return_true',
++            'callback'            => [__CLASS__, 'handle_manifest'],
++        ]);
++    }
++
++    /* -------------------------------------------------------------------------
++     * Protected storage directory
++     * ---------------------------------------------------------------------- */
++
++    public static function protected_dir(): string {
++        $up = wp_upload_dir(null, false);
++        return trailingslashit((string) $up['basedir']) . 'phs-protected';
++    }
++
++    /**
++     * Create uploads/phs-protected/ with deny-all rules (Apache). Nginx users must add an equivalent `deny all;` location.
++     */
++    public static function ensure_protected_dir(): void {
++        $dir = self::protected_dir();
++        if (!wp_mkdir_p($dir)) {
++            return;
++        }
++        $htaccess = $dir . '/.htaccess';
++        if (!file_exists($htaccess)) {
++            @file_put_contents(
++                $htaccess,
++                "# Project Hub Suite: block direct access. Files are served only via the signed download endpoint.\n"
++                . "<IfModule mod_authz_core.c>\n  Require all denied\n</IfModule>\n"
++                . "<IfModule !mod_authz_core.c>\n  Deny from all\n</IfModule>\n"
++            );
++        }
++        $index = $dir . '/index.php';
++        if (!file_exists($index)) {
++            @file_put_contents($index, "<?php\n// Silence is golden.\n");
++        }
++    }
++
++    /* -------------------------------------------------------------------------
++     * Link signing
++     * ---------------------------------------------------------------------- */
++
++    private static function sign(string $route, int $pid, int $unlock_id, string $asset, int $exp): string {
++        return hash_hmac(
++            'sha256',
++            implode('|', [$route, $pid, $unlock_id, $asset, $exp]),
++            wp_salt('auth') . '|phs_dl_v1'
++        );
++    }
++
++    private static function link_expiry(?string $unlock_expires_at): int {
++        $exp = time() + self::LINK_TTL;
++        if (!empty($unlock_expires_at)) {
++            $until = strtotime($unlock_expires_at . ' UTC');
++            if ($until !== false) {
++                $exp = min($exp, $until);
++            }
++        }
++        return $exp;
++    }
++
++    public static function signed_url(string $route, int $pid, array $unlock, string $asset): string {
++        $uid = (int) $unlock['id'];
++        $exp = self::link_expiry($unlock['expires_at'] ?? null);
++        return add_query_arg([
++            'p' => $pid,
++            'u' => $uid,
++            'a' => $asset,
++            'e' => $exp,
++            's' => self::sign($route, $pid, $uid, $asset, $exp),
++        ], rest_url('project-hub/v1/' . $route));
++    }
++
++    /**
++     * Signed links returned to the browser after a verified unlock (replaces the raw URLs).
++     */
++    public static function build_links(int $pid, array $unlock, array $cfg): array {
++        $links = ['download_url' => '', 'manifest_url' => ''];
++        if ((string) ($cfg['download_url'] ?? '') !== '') {
++            $links['download_url'] = self::signed_url('download', $pid, $unlock, 'main');
++        }
++        $manifest = (string) get_post_meta($pid, '_phs_manifest_url', true);
++        if (!empty($cfg['gate_manifest']) && $manifest !== '') {
++            $links['manifest_url'] = self::signed_url('manifest', $pid, $unlock, 'manifest');
++        }
++        return $links;
++    }
++
++    private static function verify_request(WP_REST_Request $req, string $route): ?array {
++        $pid   = (int) $req->get_param('p');
++        $uid   = (int) $req->get_param('u');
++        $asset = (string) $req->get_param('a');
++        $exp   = (int) $req->get_param('e');
++        $sig   = strtolower((string) $req->get_param('s'));
++
++        if ($pid <= 0 || $uid <= 0 || $exp < time()) {
++            return null;
++        }
++        if (!preg_match('/^(main|manifest|[a-f0-9]{40})$/', $asset) || !preg_match('/^[a-f0-9]{64}$/', $sig)) {
++            return null;
++        }
++        if (!hash_equals(self::sign($route, $pid, $uid, $asset, $exp), $sig)) {
++            return null;
++        }
++        if (get_post_type($pid) !== PHS_CPT) {
++            return null;
++        }
++        if (get_post_status($pid) !== 'publish' && !current_user_can('read_post', $pid)) {
++            return null;
++        }
++        $unlock = PHS_Database::get_valid_unlock_by_id($pid, $uid);
++        if (!$unlock) {
++            return null;
++        }
++        return ['project_id' => $pid, 'unlock' => $unlock, 'asset' => $asset];
++    }
++
++    private static function deny(int $status, string $msg): WP_REST_Response {
++        $resp = new WP_REST_Response(['ok' => false, 'error' => $msg], $status);
++        $resp->header('Cache-Control', 'no-store, private');
++        return $resp;
++    }
++
++    /* -------------------------------------------------------------------------
++     * GET /download
++     * ---------------------------------------------------------------------- */
++
++    public static function handle_download(WP_REST_Request $req) {
++        if (class_exists('PHS_Rest_Api') && !PHS_Rest_Api::check_rate_limit('dl_file', 60, 10 * MINUTE_IN_SECONDS)) {
++            return self::deny(429, 'Too many download requests. Please wait a few minutes.');
++        }
++        $v = self::verify_request($req, 'download');
++        if (!$v || $v['asset'] === 'manifest') {
++            return self::deny(403, 'This download link is invalid or has expired. Reload the project page to get a fresh link.');
++        }
++        $pid = (int) $v['project_id'];
++
++        if ($v['asset'] === 'main') {
++            $target = (string) get_post_meta($pid, '_phs_pay_download_url', true);
++        } else {
++            $map    = get_transient('phs_mf_assets_' . $pid);
++            $target = is_array($map) ? (string) ($map[$v['asset']] ?? '') : '';
++        }
++        $target = esc_url_raw($target, ['http', 'https']);
++        if ($target === '') {
++            return self::deny(404, 'File not found. Reload the project page to get a fresh link.');
++        }
++
++        $local = self::local_path_for_url($target);
++        if ($local !== '') {
++            self::stream_file($local, $pid, $v['unlock']); // exits
++        }
++
++        /**
++         * Filter the redirect target for remote downloads, e.g. to return a presigned S3/R2/B2 URL.
++         *
++         * @param string $target    Absolute file URL.
++         * @param int    $pid       Project ID.
++         * @param array  $unlock    Unlock row.
++         * @param string $asset     'main' or manifest asset hash.
++         */
++        $redirect = esc_url_raw((string) apply_filters('phs_download_redirect_url', $target, $pid, $v['unlock'], $v['asset']), ['http', 'https']);
++        if ($redirect === '') {
++            return self::deny(404, 'File not found.');
++        }
++
++        $resp = new WP_REST_Response(null, 302);
++        $resp->header('Location', $redirect);
++        $resp->header('Cache-Control', 'no-store, private');
++        $resp->header('Referrer-Policy', 'no-referrer');
++        return $resp;
++    }
++
++    /**
++     * Map a URL inside the uploads directory to a readable local file path (or '' if not local / unsafe).
++     */
++    private static function local_path_for_url(string $url): string {
++        $up      = wp_upload_dir(null, false);
++        $baseurl = set_url_scheme(trailingslashit((string) $up['baseurl']), 'https');
++        $clean   = set_url_scheme((string) strtok($url, '?#'), 'https');
++        if ($baseurl === '' || !str_starts_with($clean, $baseurl)) {
++            return '';
++        }
++
++        $rel  = rawurldecode(substr($clean, strlen($baseurl)));
++        $base = realpath((string) $up['basedir']);
++        $path = realpath((string) $up['basedir'] . '/' . $rel);
++        if ($base === false || $path === false || !is_file($path) || !is_readable($path)) {
++            return '';
++        }
++        if (!str_starts_with(wp_normalize_path($path), trailingslashit(wp_normalize_path($base)))) {
++            return '';
++        }
++        // Never stream dotfiles or server-side code / config files
++        $basename = wp_basename($path);
++        if (str_starts_with($basename, '.') || preg_match('/\.(php\d?|phtml|phar|ini|htpasswd)$/i', $basename)) {
++            return '';
++        }
++        return $path;
++    }
++
++    private static function stream_file(string $path, int $pid, array $unlock): void {
++        $name = sanitize_file_name(wp_basename($path));
++
++        nocache_headers();
++        header('Content-Type: application/octet-stream');
++        header('Content-Disposition: attachment; filename="' . $name . '"');
++        header('X-Content-Type-Options: nosniff');
++        header('Referrer-Policy: no-referrer');
++
++        /**
++         * Offload the transfer to the web server (X-Sendfile / X-Accel-Redirect).
++         * Send the offload header yourself and return true to stop PHP streaming.
++         */
++        if (apply_filters('phs_download_offload', false, $path, $pid, $unlock)) {
++            exit;
++        }
++
++        $size = filesize($path);
++        if ($size !== false) {
++            header('Content-Length: ' . $size);
++        }
++        while (ob_get_level() > 0) {
++            ob_end_clean();
++        }
++        if (function_exists('set_time_limit')) {
++            @set_time_limit(0);
++        }
++        readfile($path);
++        exit;
++    }
++
++    /* -------------------------------------------------------------------------
++     * GET /manifest (gated manifest proxy with signed asset links)
++     * ---------------------------------------------------------------------- */
++
++    public static function handle_manifest(WP_REST_Request $req) {
++        if (class_exists('PHS_Rest_Api') && !PHS_Rest_Api::check_rate_limit('dl_mf', 60, 10 * MINUTE_IN_SECONDS)) {
++            return self::deny(429, 'Too many manifest requests. Please wait a few minutes.');
++        }
++        $v = self::verify_request($req, 'manifest');
++        if (!$v || $v['asset'] !== 'manifest') {
++            return self::deny(403, 'This manifest link is invalid or has expired. Reload the project page.');
++        }
++        $pid = (int) $v['project_id'];
++        $src = (string) get_post_meta($pid, '_phs_manifest_url', true);
++        if ($src === '' || !wp_http_validate_url($src)) {
++            return self::deny(404, 'No release manifest configured.');
++        }
++
++        $data = self::fetch_manifest($src);
++        if (!is_array($data)) {
++            return self::deny(502, 'Could not load the release manifest.');
++        }
++
++        $map = get_transient('phs_mf_assets_' . $pid);
++        if (!is_array($map)) {
++            $map = [];
++        }
++        $data = self::rewrite_assets($data, $src, $pid, $v['unlock'], $map);
++        if (count($map) > self::MAX_ASSETS) {
++            $map = array_slice($map, -self::MAX_ASSETS, null, true);
++        }
++        set_transient('phs_mf_assets_' . $pid, $map, self::ASSET_TTL);
++
++        $resp = new WP_REST_Response($data, 200);
++        $resp->header('Cache-Control', 'no-store, private');
++        return $resp;
++    }
++
++    private static function fetch_manifest(string $url): ?array {
++        $key    = 'phs_mf_' . md5($url);
++        $cached = get_transient($key);
++        if (is_array($cached)) {
++            return $cached;
++        }
++
++        // wp_safe_remote_get blocks internal/private hosts (SSRF protection for author-supplied URLs)
++        $resp = wp_safe_remote_get($url, [
++            'timeout'             => 15,
++            'redirection'         => 3,
++            'limit_response_size' => self::MAX_MANIFEST,
++            'headers'             => ['Accept' => 'application/json'],
++        ]);
++        if (is_wp_error($resp)) {
++            error_log('[PHS] Manifest fetch failed: ' . $resp->get_error_message());
++            return null;
++        }
++        if ((int) wp_remote_retrieve_response_code($resp) !== 200) {
++            error_log('[PHS] Manifest fetch HTTP ' . (int) wp_remote_retrieve_response_code($resp));
++            return null;
++        }
++        $data = json_decode((string) wp_remote_retrieve_body($resp), true);
++        if (!is_array($data)) {
++            return null;
++        }
++        set_transient($key, $data, self::MANIFEST_TTL);
++        return $data;
++    }
++
++    private static function rewrite_assets(array $node, string $manifest_url, int $pid, array $unlock, array &$map): array {
++        foreach ($node as $k => $val) {
++            if (is_array($val)) {
++                $node[$k] = self::rewrite_assets($val, $manifest_url, $pid, $unlock, $map);
++                continue;
++            }
++            if (!is_string($k) || !is_string($val) || !in_array($k, self::URL_KEYS, true)) {
++                continue;
++            }
++            $abs = self::resolve_asset($manifest_url, $val);
++            if ($abs === '') {
++                $node[$k] = '';
++                continue;
++            }
++            $hash       = sha1($abs);
++            $map[$hash] = $abs;
++            $node[$k]   = self::signed_url('download', $pid, $unlock, $hash);
++        }
++        return $node;
++    }
++
++    /**
++     * Server-side mirror of the portal JS resolveAsset(): resolve a manifest-relative asset path to an absolute http(s) URL.
++     */
++    private static function resolve_asset(string $manifest_url, string $rel): string {
++        $rel = trim($rel);
++        if ($rel === '') {
++            return '';
++        }
++        if (preg_match('#^https?://#i', $rel)) {
++            return esc_url_raw($rel, ['http', 'https']);
++        }
++        if (str_starts_with($rel, '//') || preg_match('#^[a-z][a-z0-9+.\-]*:#i', $rel)) {
++            return '';
++        }
++
++        $clean = (string) strtok($manifest_url, '?#');
++        $dir   = substr($clean, 0, (int) strrpos($clean, '/') + 1);
++
++        if (str_starts_with($rel, '/')) {
++            $p = wp_parse_url($clean);
++            if (empty($p['scheme']) || empty($p['host'])) {
++                return '';
++            }
++            $origin = $p['scheme'] . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : '');
++            return esc_url_raw($origin . $rel, ['http', 'https']);
++        }
++        if (str_ends_with(strtolower($dir), '/patches/') && preg_match('#^(patches|releases)/#i', $rel)) {
++            return esc_url_raw(substr($dir, 0, -strlen('patches/')) . $rel, ['http', 'https']);
++        }
++        return esc_url_raw($dir . preg_replace('#^\./#', '', $rel), ['http', 'https']);
++    }
++}
+diff --git a/project-hub-suite/includes/class-phs-paywall.php b/project-hub-suite/includes/class-phs-paywall.php
+index 99a231c..c60d4cb 100644
+--- a/project-hub-suite/includes/class-phs-paywall.php
++++ b/project-hub-suite/includes/class-phs-paywall.php
+@@ -327,25 +327,23 @@ class PHS_Paywall {
+                 return ['ok' => false, 'error' => 'Discount codes are not accepted for this download.'];
+             }
+             $row = PHS_Database::get_discount_code_by_code($raw_code);
+-            if (!$row) {
+-                return ['ok' => false, 'error' => 'Invalid discount code.'];
+-            }
+-            if (((int) $row['is_active']) !== 1) {
+-                return ['ok' => false, 'error' => 'This discount code is no longer active.'];
++            $invalid_code_err = ['ok' => false, 'error' => 'Invalid or unavailable discount code.'];
++            if (!$row || ((int) $row['is_active']) !== 1) {
++                return $invalid_code_err;
+             }
+             $code_pid = (int) $row['project_id'];
+             if ($code_pid > 0 && $code_pid !== $project_id) {
+-                return ['ok' => false, 'error' => 'This discount code is not valid for this project.'];
++                return $invalid_code_err;
+             }
+             $max_uses   = (int) $row['max_uses'];
+             $used_count = (int) $row['used_count'];
+             if ($max_uses > 0 && $used_count >= $max_uses) {
+-                return ['ok' => false, 'error' => 'This discount code has reached its maximum number of uses.'];
++                return $invalid_code_err;
+             }
+             if (!empty($row['expires_at'])) {
+                 $exp_ts = strtotime((string) $row['expires_at'] . ' UTC');
+                 if ($exp_ts !== false && time() > $exp_ts) {
+-                    return ['ok' => false, 'error' => 'This discount code has expired.'];
++                    return $invalid_code_err;
+                 }
+             }
+ 
+@@ -393,18 +391,26 @@ class PHS_Paywall {
+ 
+     /**
+      * Build the unlocked download payload returned ONLY after verified payment or free redemption.
++     * Uses short-lived HMAC-signed proxy URLs so raw file/manifest locations are never exposed.
+      */
+-    public static function build_unlock_payload(int $project_id, string $token, ?string $expires_at = null): array {
+-        $cfg          = self::get_config($project_id);
+-        $manifest_url = (string) get_post_meta($project_id, '_phs_manifest_url', true);
+-        $permalink    = get_permalink($project_id);
++    public static function build_unlock_payload(int $project_id, string $token, ?string $expires_at = null, ?array $unlock_row = null): array {
++        $cfg       = self::get_config($project_id);
++        $permalink = get_permalink($project_id);
++
++        if ($unlock_row === null) {
++            $unlock_row = PHS_Database::get_valid_unlock($project_id, $token);
++        }
++
++        $links = ($unlock_row && class_exists('PHS_Downloads'))
++            ? PHS_Downloads::build_links($project_id, $unlock_row, $cfg)
++            : ['download_url' => '', 'manifest_url' => ''];
+ 
+         return [
+             'unlocked'       => true,
+             'unlock_token'   => $token,
+-            'download_url'   => $cfg['download_url'],
++            'download_url'   => $links['download_url'],
+             'download_label' => $cfg['download_label'],
+-            'manifest_url'   => ($cfg['gate_manifest'] && $manifest_url !== '') ? $manifest_url : '',
++            'manifest_url'   => $links['manifest_url'],
+             'project_url'    => $permalink ? add_query_arg('tab', 'downloads', $permalink) : '',
+             'expires_at'     => $expires_at ? gmdate('c', strtotime($expires_at . ' UTC') ?: time()) : null,
+         ];
+diff --git a/project-hub-suite/includes/class-phs-rest-api.php b/project-hub-suite/includes/class-phs-rest-api.php
+index 55d0e52..410dd15 100644
+--- a/project-hub-suite/includes/class-phs-rest-api.php
++++ b/project-hub-suite/includes/class-phs-rest-api.php
+@@ -86,10 +86,16 @@ class PHS_Rest_Api {
+         ]);
+ 
+         register_rest_route($ns, '/paywall/access', [
+-            'methods'             => 'GET',
++            'methods'             => ['POST', 'GET'],
+             'permission_callback' => '__return_true',
+             'callback'            => [__CLASS__, 'handle_paywall_access'],
+         ]);
++
++        register_rest_route($ns, '/paypal-webhook', [
++            'methods'             => 'POST',
++            'permission_callback' => '__return_true',
++            'callback'            => [__CLASS__, 'handle_paypal_webhook'],
++        ]);
+     }
+ 
+     private static function is_valid_project(int $project_id): bool {
+@@ -104,7 +110,7 @@ class PHS_Rest_Api {
+         return current_user_can('read_post', $project_id);
+     }
+ 
+-    private static function check_rate_limit(string $bucket, int $max_hits, int $window_seconds): bool {
++    public static function check_rate_limit(string $bucket, int $max_hits, int $window_seconds): bool {
+         $key   = 'phs_rl_' . $bucket . '_' . substr(PHS_Database::voter_hash(), 0, 20);
+         $now   = time();
+         $state = get_transient($key);
+@@ -176,6 +182,32 @@ class PHS_Rest_Api {
+         return $token;
+     }
+ 
++    private static function paypal_get(array $cfg, string $path) {
++        $token = self::paypal_token($cfg);
++        if (is_wp_error($token)) {
++            return $token;
++        }
++        $resp = wp_remote_get(self::paypal_base($cfg) . $path, [
++            'timeout' => 20,
++            'headers' => [
++                'Accept'        => 'application/json',
++                'Authorization' => 'Bearer ' . $token,
++            ],
++        ]);
++        if (is_wp_error($resp)) {
++            error_log('[PHS] PayPal GET ' . $path . ' network error: ' . $resp->get_error_message());
++            return new WP_Error('phs_paypal_net', 'Unable to reach PayPal. Please try again.', ['status' => 502]);
++        }
++        $code = (int) wp_remote_retrieve_response_code($resp);
++        $data = json_decode((string) wp_remote_retrieve_body($resp), true);
++        if ($code < 200 || $code >= 300 || !is_array($data)) {
++            $msg = is_array($data) && !empty($data['message']) ? (string) $data['message'] : ('HTTP ' . $code);
++            error_log('[PHS] PayPal GET ' . $path . ' failed: ' . $msg);
++            return new WP_Error('phs_paypal_api', 'PayPal could not process this request. Please try again.', ['status' => 502]);
++        }
++        return $data;
++    }
++
+     private static function paypal_post(array $cfg, string $path, ?array $payload = null) {
+         $token = self::paypal_token($cfg);
+         if (is_wp_error($token)) {
+@@ -258,10 +290,12 @@ class PHS_Rest_Api {
+             return new WP_REST_Response(['ok' => false, 'error' => 'PayPal did not return an order ID.'], 502);
+         }
+ 
+-        // Bind this PayPal order ID to the originating project & donation type server-side
++        // Bind this PayPal order ID to the originating project, amount, currency & donation type server-side
+         set_transient('phs_ord_' . $order['id'], [
+             'project_id'    => $pid,
+             'donation_type' => $dtype,
++            'amount'        => $amount,
++            'currency'      => strtoupper((string) $cfg['currency']),
+         ], 2 * HOUR_IN_SECONDS);
+ 
+         return new WP_REST_Response(['ok' => true, 'order_id' => $order['id']], 200);
+@@ -276,11 +310,30 @@ class PHS_Rest_Api {
+         if (!self::is_valid_project($pid) || $orderId === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $orderId)) {
+             return new WP_REST_Response(['ok' => false, 'error' => 'Invalid project or PayPal order ID.'], 400);
+         }
++        if (!self::check_rate_limit('cap_ord', 20, 10 * MINUTE_IN_SECONDS)) {
++            return new WP_REST_Response(['ok' => false, 'error' => 'Too many checkout attempts. Please wait a few minutes.'], 429);
++        }
+ 
+-        // Verify order belongs to this project if our transient is still present
++        // Require server-side order binding transient BEFORE calling PayPal
+         $bound = get_transient('phs_ord_' . $orderId);
+-        if (is_array($bound) && (int) ($bound['project_id'] ?? 0) !== $pid) {
+-            return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not match this project.'], 400);
++        if (!is_array($bound) || (int) ($bound['project_id'] ?? 0) !== $pid) {
++            return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order session expired or does not match this project.'], 400);
++        }
++
++        // Verify order details with PayPal BEFORE capturing payment
++        $order_info = self::paypal_get($cfg, '/v2/checkout/orders/' . rawurlencode($orderId));
++        if (is_wp_error($order_info)) {
++            return new WP_REST_Response(['ok' => false, 'error' => $order_info->get_error_message()], 502);
++        }
++        $expected_prefix = sprintf('phs:%d:', $pid);
++        $pre_custom_id   = (string) ($order_info['purchase_units'][0]['custom_id'] ?? '');
++        if (!str_starts_with($pre_custom_id, $expected_prefix)) {
++            return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not belong to this project.'], 400);
++        }
++        $pre_currency = strtoupper((string) ($order_info['purchase_units'][0]['amount']['currency_code'] ?? ''));
++        $pre_amount   = round((float) ($order_info['purchase_units'][0]['amount']['value'] ?? 0), 2);
++        if ($pre_currency !== strtoupper((string) ($bound['currency'] ?? $cfg['currency'])) || abs($pre_amount - (float) ($bound['amount'] ?? 0)) > 0.01) {
++            return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order amount or currency does not match.'], 400);
+         }
+ 
+         $captured = self::paypal_post($cfg, '/v2/checkout/orders/' . rawurlencode($orderId) . '/capture');
+@@ -513,6 +566,8 @@ class PHS_Rest_Api {
+             return new WP_REST_Response(['ok' => false, 'error' => 'PayPal did not return an order ID.'], 502);
+         }
+ 
++        $claim_secret = bin2hex(random_bytes(16));
++
+         set_transient('phs_dl_ord_' . $order['id'], [
+             'project_id'       => $pid,
+             'pricing_mode'     => $calc['mode'],
+@@ -523,31 +578,48 @@ class PHS_Rest_Api {
+             'discount_amount'  => $calc['discount_amount'],
+             'final_amount'     => $final,
+             'currency'         => $calc['currency'],
++            'claim_hash'       => hash('sha256', $claim_secret),
+         ], 2 * HOUR_IN_SECONDS);
+ 
+-        return new WP_REST_Response(['ok' => true, 'order_id' => $order['id']], 200);
++        return new WP_REST_Response([
++            'ok'           => true,
++            'order_id'     => $order['id'],
++            'claim_secret' => $claim_secret,
++        ], 200);
+     }
+ 
+     public static function handle_paywall_capture_order(WP_REST_Request $req): WP_REST_Response {
+-        $cfg     = phs_get_settings();
+-        $params  = $req->get_json_params() ?: [];
+-        $pid     = (int) ($params['project_id'] ?? 0);
+-        $orderId = self::clean_text((string) ($params['order_id'] ?? ''), 64);
++        global $wpdb;
++        $cfg         = phs_get_settings();
++        $params      = $req->get_json_params() ?: [];
++        $pid         = (int) ($params['project_id'] ?? 0);
++        $orderId     = self::clean_text((string) ($params['order_id'] ?? ''), 64);
++        $claimSecret = sanitize_text_field((string) ($params['claim_secret'] ?? ''));
+ 
+         if (!self::is_valid_project($pid) || $orderId === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $orderId)) {
+             return new WP_REST_Response(['ok' => false, 'error' => 'Invalid project or PayPal order ID.'], 400);
+         }
++        if (!self::check_rate_limit('pw_cap', 20, 10 * MINUTE_IN_SECONDS)) {
++            return new WP_REST_Response(['ok' => false, 'error' => 'Too many checkout attempts. Please wait a few minutes.'], 429);
++        }
+ 
+-        // Idempotent replay protection: if already unlocked for this PayPal order, return existing unlock
++        // Idempotent replay protection: only return the unlock payload to the browser that holds the original claim_secret
+         $existing = PHS_Database::get_unlock_by_order_id($orderId);
+         if ($existing) {
+             if ((int) $existing['project_id'] !== $pid) {
+                 return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not match this project.'], 400);
+             }
++            if (!empty($existing['revoked_at'])) {
++                return new WP_REST_Response(['ok' => false, 'error' => 'This download access has been revoked.'], 403);
++            }
+             if (!empty($existing['expires_at']) && (string) $existing['expires_at'] <= current_time('mysql', true)) {
+                 return new WP_REST_Response(['ok' => false, 'error' => 'This download access has expired.'], 410);
+             }
+-            $payload = PHS_Paywall::build_unlock_payload($pid, (string) $existing['unlock_token'], $existing['expires_at'] ?? null);
++            $saved_claim_hash = (string) get_transient('phs_dl_claim_' . $orderId);
++            if ($saved_claim_hash === '' || $claimSecret === '' || !hash_equals($saved_claim_hash, hash('sha256', $claimSecret))) {
++                return new WP_REST_Response(['ok' => false, 'error' => 'This order has already been claimed.'], 409);
++            }
++            $payload = PHS_Paywall::build_unlock_payload($pid, (string) $existing['unlock_token'], $existing['expires_at'] ?? null, $existing);
+             return new WP_REST_Response(array_merge([
+                 'ok'       => true,
+                 'amount'   => (float) $existing['final_amount'],
+@@ -555,11 +627,12 @@ class PHS_Rest_Api {
+             ], $payload), 200);
+         }
+ 
+-        $lock_key = 'phs_dl_lock_' . $orderId;
+-        if (get_transient($lock_key)) {
++        // Atomic MySQL advisory lock (auto-released on connection close) to prevent concurrent double-capture
++        $lock_name = 'phs_dl_' . md5($orderId);
++        $got_lock  = (int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $lock_name));
++        if ($got_lock !== 1) {
+             return new WP_REST_Response(['ok' => false, 'error' => 'Order capture is already in progress. Please wait a moment.'], 409);
+         }
+-        set_transient($lock_key, 1, 30);
+ 
+         $discount_reserved_id = 0;
+ 
+@@ -569,7 +642,7 @@ class PHS_Rest_Api {
+                 return new WP_REST_Response(['ok' => false, 'error' => 'PayPal download order session expired or does not match this project.'], 400);
+             }
+ 
+-            // Re-check limited-time cutoff BEFORE reserving discount or capturing payment
++            // Re-check limited-time cutoff BEFORE verifying, reserving discount or capturing payment
+             if (PHS_Paywall::is_fixed_offer_expired(PHS_Paywall::get_config($pid))) {
+                 return new WP_REST_Response([
+                     'ok'    => false,
+@@ -577,6 +650,22 @@ class PHS_Rest_Api {
+                 ], 410);
+             }
+ 
++            // Verify order custom_id, currency, and amount with PayPal BEFORE reserving discount or capturing
++            $order_info = self::paypal_get($cfg, '/v2/checkout/orders/' . rawurlencode($orderId));
++            if (is_wp_error($order_info)) {
++                return new WP_REST_Response(['ok' => false, 'error' => $order_info->get_error_message()], 502);
++            }
++            $expected_id   = sprintf('phs_dl:%d', $pid);
++            $pre_custom_id = (string) ($order_info['purchase_units'][0]['custom_id'] ?? '');
++            $pre_currency  = strtoupper((string) ($order_info['purchase_units'][0]['amount']['currency_code'] ?? ''));
++            $pre_amount    = round((float) ($order_info['purchase_units'][0]['amount']['value'] ?? 0), 2);
++            if ($pre_custom_id !== $expected_id) {
++                return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not belong to this project. You have not been charged.'], 400);
++            }
++            if ($pre_currency !== strtoupper((string) $bound['currency']) || ($pre_amount + 0.001) < (float) $bound['final_amount']) {
++                return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order amount or currency did not match the checkout total. You have not been charged.'], 400);
++            }
++
+             // Atomically reserve/redeem limited-use discount code BEFORE capturing payment
+             if (!empty($bound['discount_code_id'])) {
+                 $disc_id = (int) $bound['discount_code_id'];
+@@ -623,10 +712,9 @@ class PHS_Rest_Api {
+                 return new WP_REST_Response(['ok' => false, 'error' => $msg], 402);
+             }
+ 
+-            $amount      = round((float) ($capObj['amount']['value'] ?? 0), 2);
+-            $currency    = strtoupper((string) ($capObj['amount']['currency_code'] ?? ''));
+-            $custom_id   = (string) ($capObj['custom_id'] ?? ($captured['purchase_units'][0]['custom_id'] ?? ''));
+-            $expected_id = sprintf('phs_dl:%d', $pid);
++            $amount    = round((float) ($capObj['amount']['value'] ?? 0), 2);
++            $currency  = strtoupper((string) ($capObj['amount']['currency_code'] ?? ''));
++            $custom_id = (string) ($capObj['custom_id'] ?? ($captured['purchase_units'][0]['custom_id'] ?? ''));
+ 
+             if ($custom_id !== '' && $custom_id !== $expected_id) {
+                 return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not belong to this project.'], 400);
+@@ -635,6 +723,9 @@ class PHS_Rest_Api {
+                 return new WP_REST_Response(['ok' => false, 'error' => 'Captured PayPal amount or currency did not match the checkout total.'], 400);
+             }
+ 
++            if (!empty($bound['claim_hash'])) {
++                set_transient('phs_dl_claim_' . $orderId, (string) $bound['claim_hash'], 15 * MINUTE_IN_SECONDS);
++            }
+             delete_transient('phs_dl_ord_' . $orderId);
+ 
+             $capId      = (string) $capObj['id'];
+@@ -664,7 +755,7 @@ class PHS_Rest_Api {
+             }
+ 
+             $unlock_row = PHS_Database::get_valid_unlock($pid, $token);
+-            $payload    = PHS_Paywall::build_unlock_payload($pid, $token, $unlock_row['expires_at'] ?? null);
++            $payload    = PHS_Paywall::build_unlock_payload($pid, $token, $unlock_row['expires_at'] ?? null, $unlock_row);
+ 
+             return new WP_REST_Response(array_merge([
+                 'ok'       => true,
+@@ -672,7 +763,7 @@ class PHS_Rest_Api {
+                 'currency' => $currency,
+             ], $payload), 200);
+         } finally {
+-            delete_transient($lock_key);
++            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock_name));
+         }
+     }
+ 
+@@ -738,7 +829,7 @@ class PHS_Rest_Api {
+         }
+ 
+         $unlock_row = PHS_Database::get_valid_unlock($pid, $token);
+-        $payload    = PHS_Paywall::build_unlock_payload($pid, $token, $unlock_row['expires_at'] ?? null);
++        $payload    = PHS_Paywall::build_unlock_payload($pid, $token, $unlock_row['expires_at'] ?? null, $unlock_row);
+ 
+         return new WP_REST_Response(array_merge([
+             'ok'       => true,
+@@ -748,8 +839,9 @@ class PHS_Rest_Api {
+     }
+ 
+     public static function handle_paywall_access(WP_REST_Request $req): WP_REST_Response {
+-        $pid   = (int) $req->get_param('project_id');
+-        $token = sanitize_text_field((string) $req->get_param('token'));
++        $json  = $req->get_json_params();
++        $pid   = is_array($json) && isset($json['project_id']) ? (int) $json['project_id'] : (int) $req->get_param('project_id');
++        $token = sanitize_text_field((string) (is_array($json) && isset($json['token']) ? $json['token'] : $req->get_param('token')));
+ 
+         if (!self::is_valid_project($pid)) {
+             return new WP_REST_Response(['ok' => false, 'error' => 'Invalid project.'], 400);
+@@ -763,7 +855,83 @@ class PHS_Rest_Api {
+             return new WP_REST_Response(['ok' => true, 'unlocked' => false], 200);
+         }
+ 
+-        $payload = PHS_Paywall::build_unlock_payload($pid, $token, $row['expires_at'] ?? null);
+-        return new WP_REST_Response(array_merge(['ok' => true], $payload), 200);
++        $payload = PHS_Paywall::build_unlock_payload($pid, $token, $row['expires_at'] ?? null, $row);
++        $resp    = new WP_REST_Response(array_merge(['ok' => true], $payload), 200);
++        $resp->header('Cache-Control', 'no-store, private');
++        return $resp;
++    }
++
++    /* -------------------------------------------------------------------------
++     * PayPal Webhooks (Refund & Chargeback Access Revocation)
++     * ---------------------------------------------------------------------- */
++
++    public static function handle_paypal_webhook(WP_REST_Request $req): WP_REST_Response {
++        $cfg        = phs_get_settings();
++        $webhook_id = trim((string) ($cfg['webhook_id'] ?? ''));
++        if ($webhook_id === '') {
++            return new WP_REST_Response(['ok' => false, 'error' => 'Webhook ID not configured.'], 503);
++        }
++
++        $auth_algo         = trim((string) $req->get_header('paypal-auth-algo'));
++        $cert_url          = trim((string) $req->get_header('paypal-cert-url'));
++        $transmission_id   = trim((string) $req->get_header('paypal-transmission-id'));
++        $transmission_sig  = trim((string) $req->get_header('paypal-transmission-sig'));
++        $transmission_time = trim((string) $req->get_header('paypal-transmission-time'));
++
++        if ($auth_algo === '' || $cert_url === '' || $transmission_id === '' || $transmission_sig === '' || $transmission_time === '') {
++            return new WP_REST_Response(['ok' => false, 'error' => 'Missing PayPal signature headers.'], 400);
++        }
++
++        $raw_body  = (string) $req->get_body();
++        $event_obj = json_decode($raw_body);
++        $event     = json_decode($raw_body, true);
++        if (!is_object($event_obj) || !is_array($event) || empty($event['event_type'])) {
++            return new WP_REST_Response(['ok' => false, 'error' => 'Invalid webhook payload.'], 400);
++        }
++
++        $verify = self::paypal_post($cfg, '/v1/notifications/verify-webhook-signature', [
++            'auth_algo'         => $auth_algo,
++            'cert_url'          => $cert_url,
++            'transmission_id'   => $transmission_id,
++            'transmission_sig'  => $transmission_sig,
++            'transmission_time' => $transmission_time,
++            'webhook_id'        => $webhook_id,
++            'webhook_event'     => $event_obj,
++        ]);
++
++        if (is_wp_error($verify)) {
++            return new WP_REST_Response(['ok' => false, 'error' => 'Webhook verification failed.'], 502);
++        }
++        if (strtoupper((string) ($verify['verification_status'] ?? '')) !== 'SUCCESS') {
++            error_log('[PHS] PayPal webhook signature verification failed for event ' . (string) ($event['id'] ?? 'unknown'));
++            return new WP_REST_Response(['ok' => false, 'error' => 'Invalid webhook signature.'], 400);
++        }
++
++        $event_type = (string) $event['event_type'];
++        $resource   = is_array($event['resource'] ?? null) ? $event['resource'] : [];
++
++        if ($event_type === 'PAYMENT.CAPTURE.REFUNDED' || $event_type === 'PAYMENT.CAPTURE.REVERSED') {
++            $capture_id = '';
++            if (is_array($resource['links'] ?? null)) {
++                foreach ($resource['links'] as $lnk) {
++                    if (($lnk['rel'] ?? '') === 'up' && !empty($lnk['href']) && preg_match('#/captures/([A-Za-z0-9_-]+)#', (string) $lnk['href'], $m)) {
++                        $capture_id = $m[1];
++                        break;
++                    }
++                }
++            }
++            if ($capture_id === '' && !empty($resource['id'])) {
++                $capture_id = (string) $resource['id'];
++            }
++            if ($capture_id !== '') {
++                $revoked = PHS_Database::revoke_unlock_by_capture_id($capture_id);
++                error_log(sprintf('[PHS] PayPal %s for capture %s — revoked %d unlock(s).', $event_type, $capture_id, $revoked));
++            }
++        } elseif ($event_type === 'PAYMENT.CAPTURE.COMPLETED') {
++            $capture_id = (string) ($resource['id'] ?? '');
++            error_log('[PHS] PayPal PAYMENT.CAPTURE.COMPLETED received for capture ' . $capture_id);
++        }
++
++        return new WP_REST_Response(['ok' => true], 200);
+     }
+ }
+diff --git a/project-hub-suite/project-hub-suite.php b/project-hub-suite/project-hub-suite.php
+index 3d72e28..2aa5c81 100644
+--- a/project-hub-suite/project-hub-suite.php
++++ b/project-hub-suite/project-hub-suite.php
+@@ -3,7 +3,7 @@
+  * Plugin Name:       Project Hub Suite
+  * Plugin URI:        https://mce.llc
+  * Description:       Create rich, dark-workstation Project Portals with structured Overview, live Update Manifest Downloads & xdelta3 Patches, per-project Bug/Issue Tracker & Feature Requests, PayPal Orders v2 Donations (General, Bug Fix Bounties, Feature Sponsorships, Anonymous or Named), per-project Funding Goals, and a full Admin Donations & Goals Status Dashboard.
+- * Version:           1.4.0
++ * Version:           1.5.0
+  * Requires at least: 7.2
+  * Requires PHP:      8.1
+  * Author:            Mind Crippling Entertainment LLC
+@@ -31,6 +31,7 @@ define('PHS_CPT', 'phs_project');
+ require_once PHS_PLUGIN_DIR . 'includes/class-phs-database.php';
+ require_once PHS_PLUGIN_DIR . 'includes/class-phs-cpt.php';
+ require_once PHS_PLUGIN_DIR . 'includes/class-phs-paywall.php';
++require_once PHS_PLUGIN_DIR . 'includes/class-phs-downloads.php';
+ require_once PHS_PLUGIN_DIR . 'includes/class-phs-rest-api.php';
+ require_once PHS_PLUGIN_DIR . 'includes/class-phs-renderer.php';
+ require_once PHS_PLUGIN_DIR . 'includes/class-phs-admin.php';
+@@ -55,6 +56,7 @@ function phs_get_settings(): array {
+         'pay_button_color'        => 'gold',
+         'pay_button_paypal_label' => 'pay',
+         'unlock_expiry_hours'     => 72,
++        'webhook_id'              => '',
+     ], $saved);
+ 
+     if (defined('PHS_PAYPAL_CLIENT_SECRET') && is_string(PHS_PAYPAL_CLIENT_SECRET) && PHS_PAYPAL_CLIENT_SECRET !== '') {
+@@ -78,6 +80,7 @@ add_action('plugins_loaded', static function (): void {
+     PHS_Database::maybe_upgrade();
+     PHS_CPT::init();
+     PHS_Rest_Api::init();
++    PHS_Downloads::init();
+     PHS_Renderer::init();
+     if (is_admin()) {
+         PHS_Admin::init();
+diff --git a/project-hub-suite/readme.txt b/project-hub-suite/readme.txt
+index 7183725..3a6ffe9 100644
+--- a/project-hub-suite/readme.txt
++++ b/project-hub-suite/readme.txt
+@@ -4,7 +4,7 @@ Tags: projects, downloads, issue-tracker, feature-requests, paypal, donations
+ Requires at least: 7.2
+ Tested up to: 7.2
+ Requires PHP: 8.1
+-Stable tag: 1.4.0
++Stable tag: 1.5.0
+ License: AGPLv3 or later
+ License URI: https://www.gnu.org/licenses/agpl-3.0.html
+ 
+diff --git a/project-hub-suite/version.txt b/project-hub-suite/version.txt
+index 88c5fb8..bc80560 100644
+--- a/project-hub-suite/version.txt
++++ b/project-hub-suite/version.txt
+@@ -1 +1 @@
+-1.4.0
++1.5.0

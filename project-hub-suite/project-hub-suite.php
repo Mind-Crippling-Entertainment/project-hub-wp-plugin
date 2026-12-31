@@ -3,7 +3,7 @@
  * Plugin Name:       Project Hub Suite
  * Plugin URI:        https://mce.llc
  * Description:       Create rich, dark-workstation Project Portals with structured Overview, live Update Manifest Downloads & xdelta3 Patches, per-project Bug/Issue Tracker & Feature Requests, PayPal Orders v2 Donations (General, Bug Fix Bounties, Feature Sponsorships, Anonymous or Named), per-project Funding Goals, and a full Admin Donations & Goals Status Dashboard.
- * Version:           1.4.0
+ * Version:           1.5.0
  * Requires at least: 7.2
  * Requires PHP:      8.1
  * Author:            Mind Crippling Entertainment LLC
@@ -31,6 +31,7 @@ define('PHS_CPT', 'phs_project');
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-database.php';
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-cpt.php';
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-paywall.php';
+require_once PHS_PLUGIN_DIR . 'includes/class-phs-downloads.php';
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-rest-api.php';
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-renderer.php';
 require_once PHS_PLUGIN_DIR . 'includes/class-phs-admin.php';
@@ -55,6 +56,7 @@ function phs_get_settings(): array {
         'pay_button_color'        => 'gold',
         'pay_button_paypal_label' => 'pay',
         'unlock_expiry_hours'     => 72,
+        'webhook_id'              => '',
     ], $saved);
 
     if (defined('PHS_PAYPAL_CLIENT_SECRET') && is_string(PHS_PAYPAL_CLIENT_SECRET) && PHS_PAYPAL_CLIENT_SECRET !== '') {
@@ -78,6 +80,7 @@ add_action('plugins_loaded', static function (): void {
     PHS_Database::maybe_upgrade();
     PHS_CPT::init();
     PHS_Rest_Api::init();
+    PHS_Downloads::init();
     PHS_Renderer::init();
     if (is_admin()) {
         PHS_Admin::init();

@@ -86,9 +86,15 @@ class PHS_Rest_Api {
         ]);
 
         register_rest_route($ns, '/paywall/access', [
-            'methods'             => 'GET',
+            'methods'             => ['POST', 'GET'],
             'permission_callback' => '__return_true',
             'callback'            => [__CLASS__, 'handle_paywall_access'],
+        ]);
+
+        register_rest_route($ns, '/paypal-webhook', [
+            'methods'             => 'POST',
+            'permission_callback' => '__return_true',
+            'callback'            => [__CLASS__, 'handle_paypal_webhook'],
         ]);
     }
 
@@ -104,7 +110,7 @@ class PHS_Rest_Api {
         return current_user_can('read_post', $project_id);
     }
 
-    private static function check_rate_limit(string $bucket, int $max_hits, int $window_seconds): bool {
+    public static function check_rate_limit(string $bucket, int $max_hits, int $window_seconds): bool {
         $key   = 'phs_rl_' . $bucket . '_' . substr(PHS_Database::voter_hash(), 0, 20);
         $now   = time();
         $state = get_transient($key);
@@ -174,6 +180,32 @@ class PHS_Rest_Api {
         set_transient($cache_key, $token, $ttl);
 
         return $token;
+    }
+
+    private static function paypal_get(array $cfg, string $path) {
+        $token = self::paypal_token($cfg);
+        if (is_wp_error($token)) {
+            return $token;
+        }
+        $resp = wp_remote_get(self::paypal_base($cfg) . $path, [
+            'timeout' => 20,
+            'headers' => [
+                'Accept'        => 'application/json',
+                'Authorization' => 'Bearer ' . $token,
+            ],
+        ]);
+        if (is_wp_error($resp)) {
+            error_log('[PHS] PayPal GET ' . $path . ' network error: ' . $resp->get_error_message());
+            return new WP_Error('phs_paypal_net', 'Unable to reach PayPal. Please try again.', ['status' => 502]);
+        }
+        $code = (int) wp_remote_retrieve_response_code($resp);
+        $data = json_decode((string) wp_remote_retrieve_body($resp), true);
+        if ($code < 200 || $code >= 300 || !is_array($data)) {
+            $msg = is_array($data) && !empty($data['message']) ? (string) $data['message'] : ('HTTP ' . $code);
+            error_log('[PHS] PayPal GET ' . $path . ' failed: ' . $msg);
+            return new WP_Error('phs_paypal_api', 'PayPal could not process this request. Please try again.', ['status' => 502]);
+        }
+        return $data;
     }
 
     private static function paypal_post(array $cfg, string $path, ?array $payload = null) {
@@ -258,10 +290,12 @@ class PHS_Rest_Api {
             return new WP_REST_Response(['ok' => false, 'error' => 'PayPal did not return an order ID.'], 502);
         }
 
-        // Bind this PayPal order ID to the originating project & donation type server-side
+        // Bind this PayPal order ID to the originating project, amount, currency & donation type server-side
         set_transient('phs_ord_' . $order['id'], [
             'project_id'    => $pid,
             'donation_type' => $dtype,
+            'amount'        => $amount,
+            'currency'      => strtoupper((string) $cfg['currency']),
         ], 2 * HOUR_IN_SECONDS);
 
         return new WP_REST_Response(['ok' => true, 'order_id' => $order['id']], 200);
@@ -276,11 +310,30 @@ class PHS_Rest_Api {
         if (!self::is_valid_project($pid) || $orderId === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $orderId)) {
             return new WP_REST_Response(['ok' => false, 'error' => 'Invalid project or PayPal order ID.'], 400);
         }
+        if (!self::check_rate_limit('cap_ord', 20, 10 * MINUTE_IN_SECONDS)) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'Too many checkout attempts. Please wait a few minutes.'], 429);
+        }
 
-        // Verify order belongs to this project if our transient is still present
+        // Require server-side order binding transient BEFORE calling PayPal
         $bound = get_transient('phs_ord_' . $orderId);
-        if (is_array($bound) && (int) ($bound['project_id'] ?? 0) !== $pid) {
-            return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not match this project.'], 400);
+        if (!is_array($bound) || (int) ($bound['project_id'] ?? 0) !== $pid) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order session expired or does not match this project.'], 400);
+        }
+
+        // Verify order details with PayPal BEFORE capturing payment
+        $order_info = self::paypal_get($cfg, '/v2/checkout/orders/' . rawurlencode($orderId));
+        if (is_wp_error($order_info)) {
+            return new WP_REST_Response(['ok' => false, 'error' => $order_info->get_error_message()], 502);
+        }
+        $expected_prefix = sprintf('phs:%d:', $pid);
+        $pre_custom_id   = (string) ($order_info['purchase_units'][0]['custom_id'] ?? '');
+        if (!str_starts_with($pre_custom_id, $expected_prefix)) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not belong to this project.'], 400);
+        }
+        $pre_currency = strtoupper((string) ($order_info['purchase_units'][0]['amount']['currency_code'] ?? ''));
+        $pre_amount   = round((float) ($order_info['purchase_units'][0]['amount']['value'] ?? 0), 2);
+        if ($pre_currency !== strtoupper((string) ($bound['currency'] ?? $cfg['currency'])) || abs($pre_amount - (float) ($bound['amount'] ?? 0)) > 0.01) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order amount or currency does not match.'], 400);
         }
 
         $captured = self::paypal_post($cfg, '/v2/checkout/orders/' . rawurlencode($orderId) . '/capture');
@@ -513,6 +566,8 @@ class PHS_Rest_Api {
             return new WP_REST_Response(['ok' => false, 'error' => 'PayPal did not return an order ID.'], 502);
         }
 
+        $claim_secret = bin2hex(random_bytes(16));
+
         set_transient('phs_dl_ord_' . $order['id'], [
             'project_id'       => $pid,
             'pricing_mode'     => $calc['mode'],
@@ -523,31 +578,48 @@ class PHS_Rest_Api {
             'discount_amount'  => $calc['discount_amount'],
             'final_amount'     => $final,
             'currency'         => $calc['currency'],
+            'claim_hash'       => hash('sha256', $claim_secret),
         ], 2 * HOUR_IN_SECONDS);
 
-        return new WP_REST_Response(['ok' => true, 'order_id' => $order['id']], 200);
+        return new WP_REST_Response([
+            'ok'           => true,
+            'order_id'     => $order['id'],
+            'claim_secret' => $claim_secret,
+        ], 200);
     }
 
     public static function handle_paywall_capture_order(WP_REST_Request $req): WP_REST_Response {
-        $cfg     = phs_get_settings();
-        $params  = $req->get_json_params() ?: [];
-        $pid     = (int) ($params['project_id'] ?? 0);
-        $orderId = self::clean_text((string) ($params['order_id'] ?? ''), 64);
+        global $wpdb;
+        $cfg         = phs_get_settings();
+        $params      = $req->get_json_params() ?: [];
+        $pid         = (int) ($params['project_id'] ?? 0);
+        $orderId     = self::clean_text((string) ($params['order_id'] ?? ''), 64);
+        $claimSecret = sanitize_text_field((string) ($params['claim_secret'] ?? ''));
 
         if (!self::is_valid_project($pid) || $orderId === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $orderId)) {
             return new WP_REST_Response(['ok' => false, 'error' => 'Invalid project or PayPal order ID.'], 400);
         }
+        if (!self::check_rate_limit('pw_cap', 20, 10 * MINUTE_IN_SECONDS)) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'Too many checkout attempts. Please wait a few minutes.'], 429);
+        }
 
-        // Idempotent replay protection: if already unlocked for this PayPal order, return existing unlock
+        // Idempotent replay protection: only return the unlock payload to the browser that holds the original claim_secret
         $existing = PHS_Database::get_unlock_by_order_id($orderId);
         if ($existing) {
             if ((int) $existing['project_id'] !== $pid) {
                 return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not match this project.'], 400);
             }
+            if (!empty($existing['revoked_at'])) {
+                return new WP_REST_Response(['ok' => false, 'error' => 'This download access has been revoked.'], 403);
+            }
             if (!empty($existing['expires_at']) && (string) $existing['expires_at'] <= current_time('mysql', true)) {
                 return new WP_REST_Response(['ok' => false, 'error' => 'This download access has expired.'], 410);
             }
-            $payload = PHS_Paywall::build_unlock_payload($pid, (string) $existing['unlock_token'], $existing['expires_at'] ?? null);
+            $saved_claim_hash = (string) get_transient('phs_dl_claim_' . $orderId);
+            if ($saved_claim_hash === '' || $claimSecret === '' || !hash_equals($saved_claim_hash, hash('sha256', $claimSecret))) {
+                return new WP_REST_Response(['ok' => false, 'error' => 'This order has already been claimed.'], 409);
+            }
+            $payload = PHS_Paywall::build_unlock_payload($pid, (string) $existing['unlock_token'], $existing['expires_at'] ?? null, $existing);
             return new WP_REST_Response(array_merge([
                 'ok'       => true,
                 'amount'   => (float) $existing['final_amount'],
@@ -555,11 +627,12 @@ class PHS_Rest_Api {
             ], $payload), 200);
         }
 
-        $lock_key = 'phs_dl_lock_' . $orderId;
-        if (get_transient($lock_key)) {
+        // Atomic MySQL advisory lock (auto-released on connection close) to prevent concurrent double-capture
+        $lock_name = 'phs_dl_' . md5($orderId);
+        $got_lock  = (int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $lock_name));
+        if ($got_lock !== 1) {
             return new WP_REST_Response(['ok' => false, 'error' => 'Order capture is already in progress. Please wait a moment.'], 409);
         }
-        set_transient($lock_key, 1, 30);
 
         $discount_reserved_id = 0;
 
@@ -569,12 +642,28 @@ class PHS_Rest_Api {
                 return new WP_REST_Response(['ok' => false, 'error' => 'PayPal download order session expired or does not match this project.'], 400);
             }
 
-            // Re-check limited-time cutoff BEFORE reserving discount or capturing payment
+            // Re-check limited-time cutoff BEFORE verifying, reserving discount or capturing payment
             if (PHS_Paywall::is_fixed_offer_expired(PHS_Paywall::get_config($pid))) {
                 return new WP_REST_Response([
                     'ok'    => false,
                     'error' => 'This limited-time download has ended. You have not been charged.',
                 ], 410);
+            }
+
+            // Verify order custom_id, currency, and amount with PayPal BEFORE reserving discount or capturing
+            $order_info = self::paypal_get($cfg, '/v2/checkout/orders/' . rawurlencode($orderId));
+            if (is_wp_error($order_info)) {
+                return new WP_REST_Response(['ok' => false, 'error' => $order_info->get_error_message()], 502);
+            }
+            $expected_id   = sprintf('phs_dl:%d', $pid);
+            $pre_custom_id = (string) ($order_info['purchase_units'][0]['custom_id'] ?? '');
+            $pre_currency  = strtoupper((string) ($order_info['purchase_units'][0]['amount']['currency_code'] ?? ''));
+            $pre_amount    = round((float) ($order_info['purchase_units'][0]['amount']['value'] ?? 0), 2);
+            if ($pre_custom_id !== $expected_id) {
+                return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not belong to this project. You have not been charged.'], 400);
+            }
+            if ($pre_currency !== strtoupper((string) $bound['currency']) || ($pre_amount + 0.001) < (float) $bound['final_amount']) {
+                return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order amount or currency did not match the checkout total. You have not been charged.'], 400);
             }
 
             // Atomically reserve/redeem limited-use discount code BEFORE capturing payment
@@ -623,10 +712,9 @@ class PHS_Rest_Api {
                 return new WP_REST_Response(['ok' => false, 'error' => $msg], 402);
             }
 
-            $amount      = round((float) ($capObj['amount']['value'] ?? 0), 2);
-            $currency    = strtoupper((string) ($capObj['amount']['currency_code'] ?? ''));
-            $custom_id   = (string) ($capObj['custom_id'] ?? ($captured['purchase_units'][0]['custom_id'] ?? ''));
-            $expected_id = sprintf('phs_dl:%d', $pid);
+            $amount    = round((float) ($capObj['amount']['value'] ?? 0), 2);
+            $currency  = strtoupper((string) ($capObj['amount']['currency_code'] ?? ''));
+            $custom_id = (string) ($capObj['custom_id'] ?? ($captured['purchase_units'][0]['custom_id'] ?? ''));
 
             if ($custom_id !== '' && $custom_id !== $expected_id) {
                 return new WP_REST_Response(['ok' => false, 'error' => 'PayPal order does not belong to this project.'], 400);
@@ -635,6 +723,9 @@ class PHS_Rest_Api {
                 return new WP_REST_Response(['ok' => false, 'error' => 'Captured PayPal amount or currency did not match the checkout total.'], 400);
             }
 
+            if (!empty($bound['claim_hash'])) {
+                set_transient('phs_dl_claim_' . $orderId, (string) $bound['claim_hash'], 15 * MINUTE_IN_SECONDS);
+            }
             delete_transient('phs_dl_ord_' . $orderId);
 
             $capId      = (string) $capObj['id'];
@@ -664,7 +755,7 @@ class PHS_Rest_Api {
             }
 
             $unlock_row = PHS_Database::get_valid_unlock($pid, $token);
-            $payload    = PHS_Paywall::build_unlock_payload($pid, $token, $unlock_row['expires_at'] ?? null);
+            $payload    = PHS_Paywall::build_unlock_payload($pid, $token, $unlock_row['expires_at'] ?? null, $unlock_row);
 
             return new WP_REST_Response(array_merge([
                 'ok'       => true,
@@ -672,7 +763,7 @@ class PHS_Rest_Api {
                 'currency' => $currency,
             ], $payload), 200);
         } finally {
-            delete_transient($lock_key);
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock_name));
         }
     }
 
@@ -738,7 +829,7 @@ class PHS_Rest_Api {
         }
 
         $unlock_row = PHS_Database::get_valid_unlock($pid, $token);
-        $payload    = PHS_Paywall::build_unlock_payload($pid, $token, $unlock_row['expires_at'] ?? null);
+        $payload    = PHS_Paywall::build_unlock_payload($pid, $token, $unlock_row['expires_at'] ?? null, $unlock_row);
 
         return new WP_REST_Response(array_merge([
             'ok'       => true,
@@ -748,8 +839,9 @@ class PHS_Rest_Api {
     }
 
     public static function handle_paywall_access(WP_REST_Request $req): WP_REST_Response {
-        $pid   = (int) $req->get_param('project_id');
-        $token = sanitize_text_field((string) $req->get_param('token'));
+        $json  = $req->get_json_params();
+        $pid   = is_array($json) && isset($json['project_id']) ? (int) $json['project_id'] : (int) $req->get_param('project_id');
+        $token = sanitize_text_field((string) (is_array($json) && isset($json['token']) ? $json['token'] : $req->get_param('token')));
 
         if (!self::is_valid_project($pid)) {
             return new WP_REST_Response(['ok' => false, 'error' => 'Invalid project.'], 400);
@@ -763,7 +855,83 @@ class PHS_Rest_Api {
             return new WP_REST_Response(['ok' => true, 'unlocked' => false], 200);
         }
 
-        $payload = PHS_Paywall::build_unlock_payload($pid, $token, $row['expires_at'] ?? null);
-        return new WP_REST_Response(array_merge(['ok' => true], $payload), 200);
+        $payload = PHS_Paywall::build_unlock_payload($pid, $token, $row['expires_at'] ?? null, $row);
+        $resp    = new WP_REST_Response(array_merge(['ok' => true], $payload), 200);
+        $resp->header('Cache-Control', 'no-store, private');
+        return $resp;
+    }
+
+    /* -------------------------------------------------------------------------
+     * PayPal Webhooks (Refund & Chargeback Access Revocation)
+     * ---------------------------------------------------------------------- */
+
+    public static function handle_paypal_webhook(WP_REST_Request $req): WP_REST_Response {
+        $cfg        = phs_get_settings();
+        $webhook_id = trim((string) ($cfg['webhook_id'] ?? ''));
+        if ($webhook_id === '') {
+            return new WP_REST_Response(['ok' => false, 'error' => 'Webhook ID not configured.'], 503);
+        }
+
+        $auth_algo         = trim((string) $req->get_header('paypal-auth-algo'));
+        $cert_url          = trim((string) $req->get_header('paypal-cert-url'));
+        $transmission_id   = trim((string) $req->get_header('paypal-transmission-id'));
+        $transmission_sig  = trim((string) $req->get_header('paypal-transmission-sig'));
+        $transmission_time = trim((string) $req->get_header('paypal-transmission-time'));
+
+        if ($auth_algo === '' || $cert_url === '' || $transmission_id === '' || $transmission_sig === '' || $transmission_time === '') {
+            return new WP_REST_Response(['ok' => false, 'error' => 'Missing PayPal signature headers.'], 400);
+        }
+
+        $raw_body  = (string) $req->get_body();
+        $event_obj = json_decode($raw_body);
+        $event     = json_decode($raw_body, true);
+        if (!is_object($event_obj) || !is_array($event) || empty($event['event_type'])) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'Invalid webhook payload.'], 400);
+        }
+
+        $verify = self::paypal_post($cfg, '/v1/notifications/verify-webhook-signature', [
+            'auth_algo'         => $auth_algo,
+            'cert_url'          => $cert_url,
+            'transmission_id'   => $transmission_id,
+            'transmission_sig'  => $transmission_sig,
+            'transmission_time' => $transmission_time,
+            'webhook_id'        => $webhook_id,
+            'webhook_event'     => $event_obj,
+        ]);
+
+        if (is_wp_error($verify)) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'Webhook verification failed.'], 502);
+        }
+        if (strtoupper((string) ($verify['verification_status'] ?? '')) !== 'SUCCESS') {
+            error_log('[PHS] PayPal webhook signature verification failed for event ' . (string) ($event['id'] ?? 'unknown'));
+            return new WP_REST_Response(['ok' => false, 'error' => 'Invalid webhook signature.'], 400);
+        }
+
+        $event_type = (string) $event['event_type'];
+        $resource   = is_array($event['resource'] ?? null) ? $event['resource'] : [];
+
+        if ($event_type === 'PAYMENT.CAPTURE.REFUNDED' || $event_type === 'PAYMENT.CAPTURE.REVERSED') {
+            $capture_id = '';
+            if (is_array($resource['links'] ?? null)) {
+                foreach ($resource['links'] as $lnk) {
+                    if (($lnk['rel'] ?? '') === 'up' && !empty($lnk['href']) && preg_match('#/captures/([A-Za-z0-9_-]+)#', (string) $lnk['href'], $m)) {
+                        $capture_id = $m[1];
+                        break;
+                    }
+                }
+            }
+            if ($capture_id === '' && !empty($resource['id'])) {
+                $capture_id = (string) $resource['id'];
+            }
+            if ($capture_id !== '') {
+                $revoked = PHS_Database::revoke_unlock_by_capture_id($capture_id);
+                error_log(sprintf('[PHS] PayPal %s for capture %s — revoked %d unlock(s).', $event_type, $capture_id, $revoked));
+            }
+        } elseif ($event_type === 'PAYMENT.CAPTURE.COMPLETED') {
+            $capture_id = (string) ($resource['id'] ?? '');
+            error_log('[PHS] PayPal PAYMENT.CAPTURE.COMPLETED received for capture ' . $capture_id);
+        }
+
+        return new WP_REST_Response(['ok' => true], 200);
     }
 }
